@@ -21,6 +21,7 @@ import Network from "./pages/Network";
 import PppoeUsers from "./pages/PppoeUsers";
 import Topology from "./pages/Topology";
 import NetMonitor from "./pages/NetMonitor";
+import RouterConfig from "./pages/RouterConfig";
 import WhatsApp from "./pages/WhatsApp";
 import Permissions from "./pages/Admin/Permissions";
 import UsersAdmin from "./pages/Admin/Users";
@@ -54,6 +55,7 @@ const App = () => (
           <Route path="/pppoe" element={<ProtectedRoute module="mikrotik" section="pppoe"><PppoeUsers /></ProtectedRoute>} />
           <Route path="/topology" element={<ProtectedRoute module="mikrotik" section="topology"><Topology /></ProtectedRoute>} />
           <Route path="/monitor" element={<ProtectedRoute module="mikrotik" section="mikrotik"><NetMonitor /></ProtectedRoute>} />
+          <Route path="/config-routers" element={<ProtectedRoute module="mikrotik" section="mikrotik"><RouterConfig /></ProtectedRoute>} />
           <Route path="/whatsapp" element={<ProtectedRoute module="whatsapp" section="whatsapp"><WhatsApp /></ProtectedRoute>} />
           <Route path="/acs" element={<ProtectedRoute section="vpn"><IspAcs /></ProtectedRoute>} />
           <Route path="/settings" element={<ProtectedRoute section="configuracion"><Settings /></ProtectedRoute>} />

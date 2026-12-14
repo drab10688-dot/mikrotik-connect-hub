@@ -26,6 +26,8 @@ import { cpeRouter, refreshCpeSignals } from './routes/cpe';
 import { monitorRouter } from './routes/monitor';
 import { runNetMonitor } from './lib/net-monitor';
 import { runPortMonitor } from './lib/port-monitor';
+import { routerConfigRouter } from './routes/router-config';
+import { runRouterBackups, runChangeWatch } from './lib/router-config';
 import { ensureIspSchema } from './lib/ensure-isp-schema';
 import { authMiddleware, requireRole } from './middleware/auth';
 import { runSignalCollectCron, runSignalCleanupCron } from './cron/signal-collect';
@@ -90,6 +92,8 @@ app.use('/api/winbox', authMiddleware, requireSection('winbox', 'view'), winboxR
 app.use('/api/cpe', authMiddleware, requireSection('red', 'view'), requireModule('enable_mikrotik'), cpeRouter);
 // Monitor de red: ping por MikroTik y alertas por Telegram del ISP
 app.use('/api/monitor', authMiddleware, requireSection('mikrotik', 'view'), requireModule('enable_mikrotik'), monitorRouter);
+// Respaldos de configuración y cambios de los MikroTik
+app.use('/api/router-config', authMiddleware, requireSection('mikrotik', 'view'), requireModule('enable_mikrotik'), routerConfigRouter);
 app.use('/api/vpn', authMiddleware, requireSection('vpn'), vpnRouter);
 // Servidor de correo (SMTP) y copias de seguridad por ISP / del sistema
 app.use('/api/mail', authMiddleware, requireRole('super_admin', 'admin'), mailRouter);
@@ -147,6 +151,16 @@ cron.schedule('* * * * *', () => {
 // Cron: puertos Ethernet de routers y APs (100 Mbps en Gigabit, half-duplex, topados)
 cron.schedule('*/5 * * * *', () => {
   runPortMonitor().catch((e) => console.error('[PUERTOS]', e.message));
+});
+
+// Cron: cambios de configuración de los MikroTik (historial del router) cada 5 min
+cron.schedule('2-59/5 * * * *', () => {
+  runChangeWatch().catch((e) => console.error('[CAMBIOS]', e.message));
+});
+
+// Cron: respaldos de configuración (diario a la hora elegida y tras cambios)
+cron.schedule('7-59/15 * * * *', () => {
+  runRouterBackups().catch((e) => console.error('[RESPALDO]', e.message));
 });
 
 // Cron: copias automáticas programadas desde Respaldos (revisa cada hora)

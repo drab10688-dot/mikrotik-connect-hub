@@ -666,6 +666,70 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
      )`,
     `ALTER TABLE wa_session_events ADD COLUMN IF NOT EXISTS number_id INTEGER REFERENCES wa_numbers(id) ON DELETE CASCADE`,
     `CREATE INDEX IF NOT EXISTS wa_session_events_t ON wa_session_events (tenant_id, at)`,
+
+    // ─── Respaldos de configuración y cambios de los MikroTik (lib/router-config.ts) ───
+    `CREATE TABLE IF NOT EXISTS router_backups (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       mikrotik_id UUID NOT NULL REFERENCES mikrotik_devices(id) ON DELETE CASCADE,
+       tenant_id UUID,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       reason TEXT NOT NULL,
+       method TEXT,
+       ros_version TEXT,
+       size INTEGER,
+       line_count INTEGER,
+       hash TEXT NOT NULL,
+       content TEXT NOT NULL,
+       added INTEGER NOT NULL DEFAULT 0,
+       removed INTEGER NOT NULL DEFAULT 0,
+       sections TEXT[] NOT NULL DEFAULT '{}'
+     )`,
+    `CREATE INDEX IF NOT EXISTS router_backups_dev ON router_backups (mikrotik_id, created_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS router_backup_state (
+       mikrotik_id UUID PRIMARY KEY REFERENCES mikrotik_devices(id) ON DELETE CASCADE,
+       last_try_at TIMESTAMPTZ,
+       last_ok_at TIMESTAMPTZ,
+       last_error TEXT,
+       last_method TEXT,
+       ros_version TEXT,
+       last_unchanged BOOLEAN,
+       dirty_since TIMESTAMPTZ
+     )`,
+    `CREATE TABLE IF NOT EXISTS router_changes (
+       id BIGSERIAL PRIMARY KEY,
+       mikrotik_id UUID NOT NULL REFERENCES mikrotik_devices(id) ON DELETE CASCADE,
+       tenant_id UUID,
+       entry_key TEXT NOT NULL,
+       at_text TEXT,
+       action TEXT NOT NULL,
+       by_user TEXT,
+       trace TEXT,
+       redo TEXT,
+       ignored TEXT,
+       baseline BOOLEAN NOT NULL DEFAULT false,
+       seen_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       UNIQUE (mikrotik_id, entry_key)
+     )`,
+    `CREATE INDEX IF NOT EXISTS router_changes_dev ON router_changes (mikrotik_id, seen_at DESC)`,
+    `CREATE TABLE IF NOT EXISTS router_watch_state (
+       mikrotik_id UUID PRIMARY KEY REFERENCES mikrotik_devices(id) ON DELETE CASCADE,
+       seeded BOOLEAN NOT NULL DEFAULT false,
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    // Ajustes por ISP (tenant_id NULL = globales del super admin)
+    `CREATE TABLE IF NOT EXISTS router_config_settings (
+       id SERIAL PRIMARY KEY,
+       tenant_id UUID UNIQUE,
+       backup_enabled BOOLEAN NOT NULL DEFAULT true,
+       backup_hour INTEGER NOT NULL DEFAULT 3,
+       keep_days INTEGER NOT NULL DEFAULT 90,
+       alerts_enabled BOOLEAN NOT NULL DEFAULT true,
+       ignore_address_lists BOOLEAN NOT NULL DEFAULT true,
+       ignore_omnisync BOOLEAN NOT NULL DEFAULT true,
+       ignore_users TEXT NOT NULL DEFAULT '',
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS router_config_settings_global ON router_config_settings ((tenant_id IS NULL)) WHERE tenant_id IS NULL`,
   ];
 
 

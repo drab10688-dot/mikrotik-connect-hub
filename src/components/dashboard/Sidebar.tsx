@@ -5,7 +5,7 @@ const omnisyncLogo = omnisyncBrand.url;
 import {
   LayoutDashboard, Activity, Settings, LogOut, Router, Radar,
   ImagePlus, X, Radio, Antenna, Building2, Globe, Network, ShieldCheck, Users, KeyRound, UserPlus,
-  Mail, DatabaseBackup, Lock, MonitorCog, MessageCircle,
+  Mail, DatabaseBackup, Lock, MonitorCog, MessageCircle, FileClock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useNavigate } from "react-router-dom";
@@ -38,6 +38,7 @@ const menuItems: MenuEntry[] = [
   
   { icon: Network, label: "Mapa de red", path: "/topology", module: "mikrotik", section: "topology", group: "Operación" },
   { icon: Radar, label: "Monitor de red", path: "/monitor", module: "mikrotik", section: "mikrotik", group: "Operación" },
+  { icon: FileClock, label: "Respaldos y cambios", path: "/config-routers", module: "mikrotik", section: "mikrotik", group: "Operación" },
   { icon: MonitorCog, label: "WinBox remoto", path: "/winbox", module: "mikrotik", section: "winbox", group: "Operación" },
   { icon: MessageCircle, label: "WhatsApp", path: "/whatsapp", module: "whatsapp", section: "whatsapp", group: "Operación" },
   { icon: Radio, label: "Credenciales y VPN", path: "/acs", section: "vpn", group: "Infraestructura" },
