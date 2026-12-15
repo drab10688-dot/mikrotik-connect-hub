@@ -730,6 +730,26 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS router_config_settings_global ON router_config_settings ((tenant_id IS NULL)) WHERE tenant_id IS NULL`,
+    // Asistencia remota del router del cliente (lib/assist.ts): registro de cada sesión
+    `CREATE TABLE IF NOT EXISTS assist_sessions (
+       id UUID PRIMARY KEY,
+       tenant_id UUID,
+       created_by UUID,
+       code TEXT NOT NULL,
+       status TEXT NOT NULL,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       connected_at TIMESTAMPTZ,
+       ended_at TIMESTAMPTZ,
+       end_reason TEXT,
+       gateway TEXT,
+       device TEXT,
+       client_ip TEXT,
+       opened_count INTEGER NOT NULL DEFAULT 0,
+       opened_by UUID
+     )`,
+    `CREATE INDEX IF NOT EXISTS assist_sessions_t ON assist_sessions (tenant_id, created_at DESC)`,
+    // Si la API se reinicia, las asistencias en memoria se pierden: se cierran en el registro
+    `UPDATE assist_sessions SET status = 'ended', ended_at = now(), end_reason = 'Omnisync se reinició' WHERE status <> 'ended'`,
   ];
 
 

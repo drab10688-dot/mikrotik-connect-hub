@@ -169,7 +169,7 @@ if command -v ufw >/dev/null 2>&1; then
   # Los escritorios por usuario NO publican puertos: sólo son accesibles a
   # través de Nginx.
   # 3001/7557/7567 ya no se abren: son internos (UI GenieACS solo por túnel SSH).
-  for p in 80/tcp 443/tcp 7547/tcp 7547/udp 3478/tcp 3478/udp 1701/udp 8081/tcp 8082/tcp; do
+  for p in 80/tcp 443/tcp 7547/tcp 7547/udp 3478/tcp 3478/udp 1701/udp 8081/tcp 8082/tcp 8083/tcp; do
     ufw allow "$p" >/dev/null 2>&1 || true
   done
   # Restos de versiones anteriores (escritorios por ISP 8100-8129)

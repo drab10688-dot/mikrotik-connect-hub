@@ -474,6 +474,14 @@ export const monitorApi = {
 };
 
 // ─── Respaldos de configuración y cambios de los MikroTik ───────────
+export const assistApi = {
+  list: async () => unwrapArray<any>(await apiGet<any>('/assist/sessions')),
+  create: async () => unwrapData<any>(await apiPost<any>('/assist/sessions', {})),
+  get: async (id: string) => unwrapData<any>(await apiGet<any>(`/assist/sessions/${id}`)),
+  open: async (id: string) => unwrapData<{ path: string; port: number }>(await apiPost<any>(`/assist/sessions/${id}/open`, {})),
+  end: async (id: string) => unwrapData<any>(await apiPost<any>(`/assist/sessions/${id}/end`, {})),
+};
+
 export const routerConfigApi = {
   overview: async () => unwrapArray<any>(await apiGet<any>('/router-config/overview')),
   changes: async (id: string, days = 30, all = false) =>

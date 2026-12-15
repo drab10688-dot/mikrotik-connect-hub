@@ -27,6 +27,8 @@ import { monitorRouter } from './routes/monitor';
 import { runNetMonitor } from './lib/net-monitor';
 import { runPortMonitor } from './lib/port-monitor';
 import { routerConfigRouter } from './routes/router-config';
+import { assistRouter, assistPublicRouter, assistGateway } from './routes/assist';
+import { sweepAssist } from './lib/assist';
 import { runRouterBackups, runChangeWatch } from './lib/router-config';
 import { ensureIspSchema } from './lib/ensure-isp-schema';
 import { authMiddleware, requireRole } from './middleware/auth';
@@ -45,6 +47,11 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 // Middleware
+// Asistencia remota (puerto 8083 vía nginx): la página del router del cliente va
+// ANTES de helmet/cors/parsers, con el cuerpo crudo, porque trae sus propios
+// scripts y formularios. nginx 443 no deja llegar a esta ruta.
+app.use('/api/assist-gw', express.raw({ type: () => true, limit: '9mb' }), assistGateway);
+
 app.use(helmet());
 app.use(cors());
 // El proxy debe reenviar exactamente los cuerpos de formularios de firmware antiguo,
@@ -63,6 +70,8 @@ app.use('/api/auth', authRouter);
 app.use('/api/tenants/public', tenantsPublicRouter); // branding público por ISP
 // WhatsApp: el plugin UISP encola con la clave de su ISP; Evolution avisa por la red interna
 app.use('/api/public/whatsapp', whatsappPublicRouter);
+// App "Cambio contraseña WiFi" del cliente (código → aceptar → túnel al router)
+app.use('/api/public/assist', assistPublicRouter);
 app.use('/api/public', ispPublicRouter); // resolución del token TR-069 por ISP
 
 
@@ -94,6 +103,8 @@ app.use('/api/cpe', authMiddleware, requireSection('red', 'view'), requireModule
 app.use('/api/monitor', authMiddleware, requireSection('mikrotik', 'view'), requireModule('enable_mikrotik'), monitorRouter);
 // Respaldos de configuración y cambios de los MikroTik
 app.use('/api/router-config', authMiddleware, requireSection('mikrotik', 'view'), requireModule('enable_mikrotik'), routerConfigRouter);
+// Asistencia remota del router del cliente (técnicos con permiso de editar Red)
+app.use('/api/assist', authMiddleware, requireSection('red', 'edit'), assistRouter);
 app.use('/api/vpn', authMiddleware, requireSection('vpn'), vpnRouter);
 // Servidor de correo (SMTP) y copias de seguridad por ISP / del sistema
 app.use('/api/mail', authMiddleware, requireRole('super_admin', 'admin'), mailRouter);
@@ -152,6 +163,9 @@ cron.schedule('* * * * *', () => {
 cron.schedule('*/5 * * * *', () => {
   runPortMonitor().catch((e) => console.error('[PUERTOS]', e.message));
 });
+
+// Asistencias: vencer códigos y sesiones (cada 30 s)
+setInterval(() => { try { sweepAssist(); } catch (e: any) { console.error('[ASISTENCIA]', e.message); } }, 30_000).unref();
 
 // Cron: cambios de configuración de los MikroTik (historial del router) cada 5 min
 cron.schedule('2-59/5 * * * *', () => {
