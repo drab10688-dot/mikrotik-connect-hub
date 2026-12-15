@@ -192,6 +192,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         sv.setBackgroundColor(Color.WHITE);
         sv.addView(box);
         setContentView(sv);
+        Net.fitSystemBars(sv);
         sensors = (SensorManager) getSystemService(SENSOR_SERVICE);
         locations = (LocationManager) getSystemService(LOCATION_SERVICE);
 

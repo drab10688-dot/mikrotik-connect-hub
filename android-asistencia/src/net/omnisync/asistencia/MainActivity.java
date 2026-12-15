@@ -144,6 +144,7 @@ public class MainActivity extends Activity {
         sv.setFillViewport(true);
         sv.addView(root);
         setContentView(sv);
+        Net.fitSystemBars(sv);
         tick.run();
     }
 

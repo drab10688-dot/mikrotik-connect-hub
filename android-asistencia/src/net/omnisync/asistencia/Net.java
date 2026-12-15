@@ -114,4 +114,23 @@ final class Net {
         final int code;
         ApiError(int code, String msg) { super(msg); this.code = code; }
     }
+
+    /** Android 15 dibuja bajo las barras del sistema: deja espacio arriba y abajo. */
+    static void fitSystemBars(android.view.View v) {
+        final int l = v.getPaddingLeft(), t = v.getPaddingTop(), r = v.getPaddingRight(), b = v.getPaddingBottom();
+        v.setOnApplyWindowInsetsListener((view, in) -> {
+            int top = 0, bottom = 0, left = 0, right = 0;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets s = in.getInsets(android.view.WindowInsets.Type.systemBars()
+                        | android.view.WindowInsets.Type.displayCutout() | android.view.WindowInsets.Type.ime());
+                top = s.top; bottom = s.bottom; left = s.left; right = s.right;
+            } else {
+                top = in.getSystemWindowInsetTop(); bottom = in.getSystemWindowInsetBottom();
+                left = in.getSystemWindowInsetLeft(); right = in.getSystemWindowInsetRight();
+            }
+            view.setPadding(l + left, t + top, r + right, b + bottom);
+            return in;
+        });
+        v.requestApplyInsets();
+    }
 }
