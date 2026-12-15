@@ -88,7 +88,7 @@ public class MainActivity extends Activity {
         logo.setImageResource(R.drawable.logo);
         logo.setAdjustViewBounds(true);
         root.addView(logo, new LinearLayout.LayoutParams(dp(170), dp(170)));
-        root.addView(text(getString(R.string.app_name), 24, true, Color.parseColor("#123")));
+        root.addView(text(getString(R.string.app_name), 24, true, Color.parseColor("#112233")));
 
         // ── Pedir código ──
         askBox = new LinearLayout(this);
