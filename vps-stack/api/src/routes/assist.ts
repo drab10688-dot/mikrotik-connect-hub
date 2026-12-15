@@ -1,4 +1,5 @@
 import { Router, Request, Response, NextFunction } from 'express';
+import zlib from 'zlib';
 import { pool } from '../lib/db';
 import { AuthRequest } from '../middleware/auth';
 import {
@@ -214,9 +215,26 @@ export async function assistGateway(req: Request, res: Response, _next: NextFunc
       body_b64: body.length ? body.toString('base64') : '',
     });
     if (reply.error) return page(res, reply.status || 502, 'No se pudo llegar al router', reply.error);
-    const headers = rewriteResponseHeaders(reply.headers, s.gateway);
     let out: Buffer = Buffer.from(reply.body_b64 || '', 'base64');
-    out = rewriteBody(out, String(headers['content-type'] || ''), s.gateway);
+    // Algunos routers (Tenda) mandan sus archivos ya comprimidos aunque se pida
+    // "identity". Se descomprimen aquí: el navegador recibe texto normal y se
+    // pueden reescribir los enlaces a la IP del router.
+    const enc = String(Object.entries(reply.headers || {}).find(([k]) => k.toLowerCase() === 'content-encoding')?.[1] || '').toLowerCase();
+    let encodingKept = '';
+    if (enc && enc !== 'identity' && out.length) {
+      try {
+        if (enc.includes('br')) out = zlib.brotliDecompressSync(out);
+        else if (enc.includes('deflate')) {
+          try { out = zlib.inflateSync(out); } catch { out = zlib.inflateRawSync(out); }
+        } else if (enc.includes('gzip')) out = zlib.gunzipSync(out);
+        else encodingKept = enc;
+      } catch {
+        encodingKept = enc; // no se pudo: se entrega tal cual con su cabecera
+      }
+    }
+    const headers = rewriteResponseHeaders(reply.headers, s.gateway);
+    if (encodingKept) headers['content-encoding'] = encodingKept;
+    if (!encodingKept) out = rewriteBody(out, String(headers['content-type'] || ''), s.gateway);
     for (const [k, v] of Object.entries(headers)) res.setHeader(k, v as any);
     res.setHeader('Cache-Control', 'no-store');
     res.status(reply.status || 200).end(out);
