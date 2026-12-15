@@ -64,14 +64,16 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     private LocationManager locations;
     private Location here;
     private float heading = Float.NaN;
-    private TextView arrow, arrowText;
+    private TextView arrowText;
+    private Draw.Radar radar;
+    private Draw.Gauge gauge;
 
     // Apuntado
     private volatile boolean aiming = false;
     private volatile Integer liveSignal = null, liveCcq = null;
     private volatile boolean liveConnected = false;
     private ToneGenerator tone;
-    private TextView bigSignal, signalHint;
+    private TextView signalHint;
     private Button finishBtn;
 
     // ── Utilidades de pantalla ──
@@ -108,12 +110,53 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         return b;
     }
 
-    private void screen(String step, String title) {
+    private void screen(int step, String title) {
         stopAiming();
+        radar = null;
         box.removeAllViews();
-        text(step, 13, false, Color.GRAY);
+        if (step > 0) {
+            box.addView(new Draw.Steps(this, 5, step));
+            text("Paso " + step + " de 5", 13, false, Color.GRAY);
+        }
         text(title, 22, true, Color.parseColor("#112233"));
     }
+
+    private void add(View v) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        lp.bottomMargin = dp(8);
+        box.addView(v, lp);
+    }
+
+    private TextView legend(String s, int color) {
+        TextView t = para("●  " + s);
+        android.text.SpannableString sp = new android.text.SpannableString(t.getText());
+        sp.setSpan(new android.text.style.ForegroundColorSpan(color), 0, 1, 0);
+        t.setText(sp);
+        return t;
+    }
+
+    // ── Kit guardado en el celular (para seguir sin internet) ──
+    private static final long KEEP_MS = 7L * 24 * 3600 * 1000;
+
+    private void saveKit(String c, JSONObject k) {
+        getSharedPreferences("kit", MODE_PRIVATE).edit()
+                .putString("code", c).putString("json", k.toString()).putLong("at", System.currentTimeMillis()).apply();
+    }
+
+    private JSONObject savedKit(String c) {
+        android.content.SharedPreferences sp = getSharedPreferences("kit", MODE_PRIVATE);
+        String sc = sp.getString("code", null);
+        if (sc == null || System.currentTimeMillis() - sp.getLong("at", 0) > KEEP_MS) return null;
+        if (c != null && !c.equals(sc)) return null;
+        try { return new JSONObject(sp.getString("json", "{}")); } catch (Exception e) { return null; }
+    }
+
+    private String savedCode() {
+        return savedKit(null) != null ? getSharedPreferences("kit", MODE_PRIVATE).getString("code", null) : null;
+    }
+
+    private void forgetKit() { getSharedPreferences("kit", MODE_PRIVATE).edit().clear().apply(); }
 
     private void error(TextView where, String msg) {
         where.setTextColor(Color.parseColor("#b3261e"));
@@ -173,7 +216,13 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
 
     // ── 1. Código del kit ──
     private void askCode(String err) {
-        screen("Paso 1 de 5", "Instala tu antena");
+        screen(1, "Instala tu antena");
+        final String saved = savedCode();
+        if (saved != null) {
+            TextView t = para("Ya tienes guardado el kit " + saved + ". Puedes seguir aunque no tengas internet.");
+            t.setTextColor(Draw.C3);
+            button("Continuar con el kit " + saved, true, v -> { code = saved; kit = savedKit(saved); welcome(); });
+        }
         para("Escribe el código que viene en la etiqueta de tu antena o en la tarjeta de la caja.");
         final EditText in = new EditText(this);
         in.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS);
@@ -191,19 +240,41 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         });
     }
 
+    /** Kit de ejemplo para mostrar la app (no toca el servidor). */
+    private static JSONObject demoKit(String c) {
+        try {
+            boolean mk = c.startsWith("DEMOMK");
+            JSONObject k = new JSONObject();
+            k.put("code", c).put("status", "assigned").put("brand", mk ? "mikrotik" : "ubiquiti")
+                    .put("model", mk ? "LDF 5" : "LiteBeam M5").put("client", "Demo")
+                    .put("isp", new JSONObject().put("name", "Tu proveedor"));
+            k.put("antenna", new JSONObject().put("ip", mk ? "192.168.88.1" : "192.168.1.20").put("user", "demo").put("pass", "demo"));
+            k.put("sectors", new org.json.JSONArray().put(new JSONObject().put("name", "Torre demo").put("ssid", "DEMO")
+                    .put("tower", "Demo").put("latitude", 3.4516).put("longitude", -76.532)));
+            return k;
+        } catch (Exception e) { return null; }
+    }
+
     private void loadKit() {
-        screen("Paso 1 de 5", "Buscando tu kit…");
+        if (code.startsWith("DEMO")) { kit = demoKit(code); welcome(); return; }
+        screen(1, "Buscando tu kit…");
         bg(() -> {
             try {
                 JSONObject d = Net.kit("GET", "/" + code, null);
                 ui.post(() -> {
                     kit = d;
-                    if (d.optBoolean("done")) { doneScreen(true); return; }
+                    if (d.optBoolean("done")) { forgetKit(); doneScreen(true); return; }
+                    saveKit(code, d);
                     welcome();
                 });
             } catch (Exception e) {
                 final String m = e.getMessage();
-                ui.post(() -> askCode(m != null ? m : "No se pudo conectar con el servidor. Revisa tus datos móviles."));
+                final JSONObject cached = savedKit(code);
+                ui.post(() -> {
+                    if (cached != null && !(e instanceof Net.ApiError)) { kit = cached; welcome(); return; }
+                    askCode(e instanceof Net.ApiError ? m
+                            : "No hay internet. Activa tus datos móviles, o carga el código donde tengas internet (por ejemplo al recibir el kit) y después sigue en tu casa sin internet.");
+                });
             }
         });
     }
@@ -217,16 +288,20 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
 
     // ── 2. Bienvenida, seguridad y ubicación ──
     private void welcome() {
-        screen("Paso 2 de 5", (kit.optString("client", "").isEmpty() ? "¡Hola!" : "¡Hola, " + kit.optString("client") + "!"));
+        screen(2, (kit.optString("client", "").isEmpty() ? "¡Hola!" : "¡Hola, " + kit.optString("client") + "!"));
         para(ispName() + " te va a guiar para instalar tu antena " + (ubnt() ? "Ubiquiti" : "MikroTik")
                 + (kit.optString("model", "").isEmpty() ? "" : " " + kit.optString("model")) + ". Toma unos 15 minutos.");
         TextView warn = para("⚠️ Por tu seguridad: no subas a techos inclinados, mojados o sin apoyo, ni cerca de cables eléctricos. "
                 + "Si el lugar es peligroso, pide una visita técnica.");
         warn.setTextColor(Color.parseColor("#8a5300"));
-        para("La antena debe quedar lo más alta posible y \"ver\" la torre: sin árboles, edificios ni lomas en el medio. "
-                + "La flecha te muestra hacia dónde está tu torre más cercana:");
-        arrow = text("⬆", 80, true, BLUE);
-        arrowText = text("Buscando tu ubicación…", 15, false, Color.DKGRAY);
+        para("La antena debe quedar lo más alta posible y \"ver\" la torre: sin árboles, edificios ni lomas en el medio.");
+        add(new Draw.Mount(this));
+        text("¿Hacia dónde está tu torre?", 18, true, Color.parseColor("#112233"));
+        para("Sal al patio o a la terraza con el celular plano en la mano. Gira hasta que la torre 📡 quede arriba: esa es la dirección para apuntar la antena.");
+        radar = new Draw.Radar(this);
+        add(radar);
+        arrowText = text("", 14, false, Color.GRAY);
+        arrowText.setText("Si la torre salta de un lado a otro, mueve el celular haciendo un \"8\" en el aire para calibrar la brújula.");
         startCompass();
         button("Ya la monté, sigamos", true, v -> cables());
         progress("bienvenida");
@@ -245,7 +320,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     @Override
     public void onRequestPermissionsResult(int req, String[] p, int[] r) {
         if (req == 5 && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) listenLocation();
-        else if (arrowText != null) arrowText.setText("Sin permiso de ubicación: apunta la antena hacia la torre de " + ispName() + " que conozcas.");
+        else if (arrowText != null) arrowText.setText("Sin permiso de ubicación no puedo mostrarte la torre. Apunta la antena hacia la torre de " + ispName() + " que conozcas.");
     }
 
     @SuppressWarnings("MissingPermission")
@@ -293,10 +368,11 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     }
 
     private void updateArrow() {
-        if (arrow == null || arrowText == null || kit == null) return;
+        if (radar == null || kit == null) return;
+        radar.heading = heading;
         JSONObject t = nearestTower();
         if (t == null) {
-            if (here != null) arrowText.setText("Apunta la antena hacia la torre de " + ispName() + ".");
+            if (here != null) radar.distance = "Sin ubicación de la torre";
             return;
         }
         Location to = new Location("t");
@@ -305,24 +381,28 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         float bearing = (here.bearingTo(to) + 360) % 360;
         float km = here.distanceTo(to) / 1000f;
         String name = t.optString("tower", "").isEmpty() ? t.optString("name") : t.optString("tower");
-        if (!Float.isNaN(heading)) arrow.setRotation(bearing - heading);
-        arrowText.setText(String.format(Locale.ROOT, "Torre %s a %.1f km.%s", name, km,
-                Float.isNaN(heading) ? "" : " Gira el celular hasta que la flecha apunte hacia arriba: esa es la dirección."));
+        radar.bearing = bearing;
+        radar.distance = String.format(Locale.ROOT, "%s · %.1f km", name, km);
     }
 
     // ── 3. Cables y WiFi del router ──
     private void cables() {
         try { sensors.unregisterListener(this); } catch (Exception ignored) { }
-        screen("Paso 3 de 5", "Conecta los cables");
+        screen(3, "Conecta los cables");
+        add(new Draw.Cables(this, ubnt()));
         if (ubnt()) {
-            para("1. Cable de la antena → puerto POE del adaptador.");
-            para("2. Puerto LAN del adaptador → puerto WAN / Internet del router (casi siempre es de otro color).");
+            legend("1. Cable de la antena → puerto POE del adaptador.", Draw.C1);
+            legend("2. Puerto LAN del adaptador → puerto WAN / Internet del router (casi siempre es de otro color).", Draw.C2);
+            legend("3. Enchufa el adaptador a la pared.", Draw.C3);
         } else {
-            para("1. Cable de la antena → lado del inyector que dice POE (o PWR+DATA).");
-            para("2. El otro lado del inyector (DATA o LAN) → puerto WAN / Internet del router.");
+            legend("1. Cable de la antena → puerto \"Data+Power\" del inyector.", Draw.C1);
+            legend("2. El conector del inyector → puerto WAN / Internet del router.", Draw.C2);
+            legend("3. La fuente: al hueco redondo del inyector y a la pared.", Draw.C3);
         }
-        para("3. Enchufa el adaptador y el router. Espera 1 minuto a que enciendan.");
-        para("4. Conecta tu celular al WiFi del router (el nombre y la clave están en la etiqueta del router).");
+        para("Enchufa también el router y espera 1 minuto a que enciendan.");
+        text("Conéctate al WiFi del router", 18, true, Color.parseColor("#112233"));
+        add(new Draw.Wifi(this));
+        para("El nombre y la clave del WiFi están en la etiqueta debajo del router. Si el celular dice \"Esta red no tiene internet\", elige \"Mantener conexión\" o \"Sí\": todavía no tiene internet y es normal.");
         final TextView msg = text("", 15, false, Color.DKGRAY);
         button("Ya conecté todo", true, v -> connectAntenna(msg));
         progress("cables");
@@ -351,7 +431,8 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
 
     // ── 4. Escaneo y mejor sector ──
     private void scanScreen() {
-        screen("Paso 4 de 5", "Buscando tu torre");
+        screen(4, "Buscando tu torre");
+        add(new Draw.Scan(this));
         para("La antena está mirando qué torres de " + ispName() + " alcanza. Tarda unos segundos…");
         final TextView msg = text("", 15, false, Color.DKGRAY);
         progress("escaneo");
@@ -388,7 +469,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     }
 
     private void showSectors(List<Antenna.Seen> ours) {
-        screen("Paso 4 de 5", ours.isEmpty() ? "No veo tu torre" : "¡Encontré tu torre!");
+        screen(4, ours.isEmpty() ? "No veo tu torre" : "¡Encontré tu torre!");
         if (ours.isEmpty()) {
             para("La antena no ve ninguna torre de " + ispName() + ". Gírala despacio hacia la flecha del paso anterior, "
                     + "súbela un poco más si puedes, y busca de nuevo.");
@@ -428,11 +509,12 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
 
     // ── 5. Apuntar ──
     private void aimScreen() {
-        screen("Paso 5 de 5", "Apunta la antena");
-        para("Gira la antena MUY despacio, de a poquito, hacia los lados y un poco arriba/abajo. "
-                + "El pitido se acelera cuando la señal mejora. Déjala donde suene más rápido y aprieta los tornillos.");
-        bigSignal = text("—", 64, true, Color.GRAY);
-        signalHint = text("Conectando con la torre…", 16, false, Color.DKGRAY);
+        screen(5, "Apunta la antena");
+        gauge = new Draw.Gauge(this);
+        add(gauge);
+        signalHint = text("Conectando con la torre…", 16, true, Color.DKGRAY);
+        para("Gira la antena MUY despacio, de a poquito, hacia los lados y un poco arriba y abajo. "
+                + "El pitido se acelera cuando la señal mejora. Déjala donde la aguja quede más a la derecha y aprieta los tornillos.");
         finishBtn = button("Terminé de apuntar", true, v -> verify());
         finishBtn.setEnabled(false);
         finishBtn.setAlpha(0.4f);
@@ -480,23 +562,21 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     };
 
     private void paintSignal() {
-        if (bigSignal == null) return;
+        if (gauge == null) return;
         Integer s = liveSignal;
+        gauge.target = liveConnected ? s : null;
         if (!liveConnected || s == null) {
-            bigSignal.setText("—");
-            bigSignal.setTextColor(Color.GRAY);
             signalHint.setText("Todavía no conecta con la torre. Gira despacio hacia la flecha…");
             finishBtn.setEnabled(false); finishBtn.setAlpha(0.4f);
             return;
         }
-        bigSignal.setText(s + " dBm");
         String q;
         int c;
         if (s >= GOOD) { c = Color.parseColor("#1e8e3e"); q = "¡Excelente! Ya puedes apretar los tornillos."; }
         else if (s >= OK) { c = Color.parseColor("#3c9a2e"); q = "Buena. Intenta un poquito más para mejorarla."; }
         else if (s >= MIN_FINISH) { c = Color.parseColor("#e0a000"); q = "Regular. Sigue girando despacio."; }
         else { c = Color.parseColor("#d93025"); q = "Débil. Sigue girando despacio o sube la antena."; }
-        bigSignal.setTextColor(c);
+        signalHint.setTextColor(c);
         signalHint.setText(q + (liveCcq != null ? "  Calidad " + liveCcq + "%" : ""));
         boolean can = s >= MIN_FINISH;
         finishBtn.setEnabled(can);
@@ -512,7 +592,9 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     // ── Verificación ──
     private void verify() {
         final Integer sig = liveSignal, ccq = liveCcq;
-        screen("Último paso", "Comprobando tu internet…");
+        gauge = null;
+        screen(0, "Comprobando tu internet…");
+        add(new Draw.Scan(this));
         para("Ya casi. Estamos esperando que tu servicio conecte (hasta 3 minutos).");
         final TextView msg = text("", 15, false, Color.DKGRAY);
         bg(() -> {
@@ -540,7 +622,10 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     }
 
     private void doneScreen(boolean before) {
-        screen("", "¡Listo! 🎉");
+        gauge = null;
+        forgetKit();
+        screen(0, "¡Listo! 🎉");
+        add(new Draw.Done(this));
         para(before ? "Esta antena ya quedó instalada. ¡Disfruta tu internet!"
                 : "Tu internet ya está funcionando. " + ispName() + " recibió el aviso de tu instalación. ¡Gracias!");
         button("Cerrar", true, v -> finish());
