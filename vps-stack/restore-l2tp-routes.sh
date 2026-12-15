@@ -9,6 +9,8 @@ ROUTES_FILE="/opt/omnisync-l2tp/omnisync-routes"
 # la corrección sobreviva reinicios/recreaciones y no dependa de una sola
 # ejecución del instalador.
 iptables -D INPUT -p udp --dport 1701 -m policy --dir in --pol none -j DROP 2>/dev/null || true
+# Tras reiniciar, la imagen también agrega el DROP sin "-m policy" (incidente 2026-12-11)
+while iptables -C INPUT -p udp --dport 1701 -j DROP 2>/dev/null; do iptables -D INPUT -p udp --dport 1701 -j DROP 2>/dev/null || break; done
 iptables -C INPUT -p udp --dport 1701 -j ACCEPT 2>/dev/null || \
   iptables -I INPUT -p udp --dport 1701 -j ACCEPT 2>/dev/null || true
 
