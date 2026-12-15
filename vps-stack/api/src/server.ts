@@ -29,6 +29,7 @@ import { runPortMonitor } from './lib/port-monitor';
 import { routerConfigRouter } from './routes/router-config';
 import { assistRouter, assistPublicRouter, assistGateway } from './routes/assist';
 import { sweepAssist } from './lib/assist';
+import { installRouter, installPublicRouter } from './routes/install';
 import { runRouterBackups, runChangeWatch } from './lib/router-config';
 import { ensureIspSchema } from './lib/ensure-isp-schema';
 import { authMiddleware, requireRole } from './middleware/auth';
@@ -72,6 +73,8 @@ app.use('/api/tenants/public', tenantsPublicRouter); // branding público por IS
 app.use('/api/public/whatsapp', whatsappPublicRouter);
 // App "Cambio contraseña WiFi" del cliente (código → aceptar → túnel al router)
 app.use('/api/public/assist', assistPublicRouter);
+// App del cliente: autoinstalación de antenas con el código del kit
+app.use('/api/public/kit', installPublicRouter);
 app.use('/api/public', ispPublicRouter); // resolución del token TR-069 por ISP
 
 
@@ -105,6 +108,8 @@ app.use('/api/monitor', authMiddleware, requireSection('mikrotik', 'view'), requ
 app.use('/api/router-config', authMiddleware, requireSection('mikrotik', 'view'), requireModule('enable_mikrotik'), routerConfigRouter);
 // Asistencia remota del router del cliente (técnicos con permiso de editar Red)
 app.use('/api/assist', authMiddleware, requireSection('red', 'edit'), assistRouter);
+// Kits y sectores de autoinstalación
+app.use('/api/install', authMiddleware, requireSection('red', 'edit'), installRouter);
 app.use('/api/vpn', authMiddleware, requireSection('vpn'), vpnRouter);
 // Servidor de correo (SMTP) y copias de seguridad por ISP / del sistema
 app.use('/api/mail', authMiddleware, requireRole('super_admin', 'admin'), mailRouter);

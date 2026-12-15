@@ -1,0 +1,176 @@
+package net.omnisync.asistencia;
+
+import android.net.Network;
+
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * Antena MikroTik (LDF, SXTsq…) por la API de RouterOS (puerto 8728).
+ * Usa el paquete "wireless" (RouterOS 6 y 7 en estos equipos).
+ */
+final class MikroAntenna implements Antenna {
+    private final Network net;
+    private final String host, user, pass;
+    private final int port;
+    private Socket sock;
+    private InputStream in;
+    private OutputStream out;
+    private String wlan = null, profile = null;
+
+    MikroAntenna(Network net, String host, int port, String user, String pass) {
+        this.net = net; this.host = host; this.port = port; this.user = user; this.pass = pass;
+    }
+
+    // ── Protocolo de la API ──
+    private void writeLen(int l) throws Exception {
+        if (l < 0x80) out.write(l);
+        else if (l < 0x4000) { out.write((l >> 8) | 0x80); out.write(l & 0xff); }
+        else if (l < 0x200000) { out.write((l >> 16) | 0xC0); out.write((l >> 8) & 0xff); out.write(l & 0xff); }
+        else { out.write((l >> 24) | 0xE0); out.write((l >> 16) & 0xff); out.write((l >> 8) & 0xff); out.write(l & 0xff); }
+    }
+
+    private int readByte() throws Exception {
+        int b = in.read();
+        if (b < 0) throw new Exception("La antena cerró la conexión");
+        return b;
+    }
+
+    private int readLen() throws Exception {
+        int c = readByte();
+        if ((c & 0x80) == 0) return c;
+        if ((c & 0xC0) == 0x80) return ((c & 0x3F) << 8) | readByte();
+        if ((c & 0xE0) == 0xC0) return ((c & 0x1F) << 16) | (readByte() << 8) | readByte();
+        if ((c & 0xF0) == 0xE0) return ((c & 0x0F) << 24) | (readByte() << 16) | (readByte() << 8) | readByte();
+        return (readByte() << 24) | (readByte() << 16) | (readByte() << 8) | readByte();
+    }
+
+    private void send(String... words) throws Exception {
+        for (String w : words) {
+            byte[] b = w.getBytes(StandardCharsets.UTF_8);
+            writeLen(b.length);
+            out.write(b);
+        }
+        out.write(0);
+        out.flush();
+    }
+
+    /** Ejecuta un comando y devuelve las filas (!re). Lanza el mensaje de !trap. */
+    private List<Map<String, String>> cmd(String... words) throws Exception {
+        send(words);
+        List<Map<String, String>> rows = new ArrayList<>();
+        String trap = null;
+        while (true) {
+            String type = null;
+            Map<String, String> row = new HashMap<>();
+            while (true) {
+                int len = readLen();
+                if (len == 0) break;
+                byte[] b = new byte[len];
+                int r = 0;
+                while (r < len) {
+                    int n = in.read(b, r, len - r);
+                    if (n < 0) throw new Exception("La antena cerró la conexión");
+                    r += n;
+                }
+                String w = new String(b, StandardCharsets.UTF_8);
+                if (type == null) { type = w; continue; }
+                if (w.startsWith("=")) {
+                    int i = w.indexOf('=', 1);
+                    if (i > 0) row.put(w.substring(1, i), w.substring(i + 1));
+                }
+            }
+            if ("!re".equals(type)) rows.add(row);
+            else if ("!trap".equals(type)) trap = row.get("message");
+            else if ("!done".equals(type)) break;
+            else if ("!fatal".equals(type)) throw new Exception("La antena rechazó la conexión");
+        }
+        if (trap != null) throw new Exception(trap);
+        return rows;
+    }
+
+    @Override
+    public void login() throws Exception {
+        close();
+        sock = net != null ? net.getSocketFactory().createSocket() : new Socket();
+        try {
+            sock.connect(new InetSocketAddress(host, port), 6000);
+        } catch (Exception e) {
+            throw new Exception("No encuentro la antena en " + host + ". Revisa que el cable de la antena esté en el puerto PoE y el del router en LAN, y que estés en el WiFi del router.");
+        }
+        sock.setSoTimeout(20000);
+        in = sock.getInputStream();
+        out = sock.getOutputStream();
+        try {
+            cmd("/login", "=name=" + user, "=password=" + pass);
+        } catch (Exception e) {
+            throw new Exception("La antena no aceptó el acceso de la app (" + e.getMessage() + "). Comunícate con tu proveedor.");
+        }
+        List<Map<String, String>> w = cmd("/interface/wireless/print");
+        if (w.isEmpty()) throw new Exception("Esta antena no tiene WiFi de enlace");
+        Map<String, String> first = w.get(0);
+        wlan = first.get(".id");
+        profile = first.get("security-profile");
+    }
+
+    void close() {
+        try { if (sock != null) sock.close(); } catch (Exception ignored) { }
+        sock = null;
+    }
+
+    private static Integer dbm(String s) {
+        if (s == null) return null;
+        Matcher m = Pattern.compile("-?\\d+").matcher(s);
+        return m.find() ? Integer.parseInt(m.group()) : null;
+    }
+
+    @Override
+    public Link link() throws Exception {
+        Link l = new Link();
+        List<Map<String, String>> r = cmd("/interface/wireless/monitor", "=.id=" + wlan, "=once=");
+        if (r.isEmpty()) return l;
+        Map<String, String> m = r.get(0);
+        String st = m.getOrDefault("status", "");
+        l.connected = st.startsWith("connected");
+        l.ssid = m.getOrDefault("ssid", "");
+        if (l.connected) {
+            l.signal = dbm(m.get("signal-strength"));
+            l.ccq = dbm(m.get("tx-ccq"));
+        }
+        return l;
+    }
+
+    @Override
+    public List<Seen> scan() throws Exception {
+        List<Map<String, String>> r = cmd("/interface/wireless/scan", "=.id=" + wlan, "=duration=6");
+        Map<String, Seen> best = new HashMap<>();
+        for (Map<String, String> m : r) {
+            String ssid = m.get("ssid");
+            Integer sig = dbm(m.get("sig"));
+            if (sig == null) sig = dbm(m.get("signal-strength"));
+            if (ssid == null || ssid.isEmpty() || sig == null) continue;
+            Seen old = best.get(ssid);
+            if (old == null || sig > old.signal) best.put(ssid, new Seen(ssid, m.get("address"), sig));
+        }
+        return new ArrayList<>(best.values());
+    }
+
+    @Override
+    public void setSector(String ssid, String key) throws Exception {
+        if (profile != null && !profile.isEmpty() && key != null && !key.isEmpty()) {
+            // Solo la clave: el modo y el tipo de seguridad vienen de la plantilla del kit
+            cmd("/interface/wireless/security-profiles/set", "=numbers=" + profile,
+                    "=wpa-pre-shared-key=" + key, "=wpa2-pre-shared-key=" + key);
+        }
+        cmd("/interface/wireless/set", "=.id=" + wlan, "=ssid=" + ssid);
+    }
+}

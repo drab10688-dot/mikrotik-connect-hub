@@ -19,6 +19,8 @@ import Onus from "./pages/Onus";
 import IspAcs from "./pages/IspAcs";
 import Network from "./pages/Network";
 import Assist from "./pages/Assist";
+import InstallKits from "./pages/InstallKits";
+import KitLanding from "./pages/KitLanding";
 import PppoeUsers from "./pages/PppoeUsers";
 import Topology from "./pages/Topology";
 import NetMonitor from "./pages/NetMonitor";
@@ -56,6 +58,8 @@ const App = () => (
           <Route path="/pppoe" element={<ProtectedRoute module="mikrotik" section="pppoe"><PppoeUsers /></ProtectedRoute>} />
           <Route path="/topology" element={<ProtectedRoute module="mikrotik" section="topology"><Topology /></ProtectedRoute>} />
           <Route path="/monitor" element={<ProtectedRoute module="mikrotik" section="mikrotik"><NetMonitor /></ProtectedRoute>} />
+          <Route path="/kit/:code" element={<KitLanding />} />
+          <Route path="/kits" element={<ProtectedRoute module="mikrotik" section="red"><InstallKits /></ProtectedRoute>} />
           <Route path="/asistencia" element={<ProtectedRoute module="mikrotik" section="red"><Assist /></ProtectedRoute>} />
           <Route path="/config-routers" element={<ProtectedRoute module="mikrotik" section="mikrotik"><RouterConfig /></ProtectedRoute>} />
           <Route path="/whatsapp" element={<ProtectedRoute module="whatsapp" section="whatsapp"><WhatsApp /></ProtectedRoute>} />

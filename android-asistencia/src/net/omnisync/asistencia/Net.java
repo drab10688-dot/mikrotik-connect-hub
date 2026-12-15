@@ -73,7 +73,16 @@ final class Net {
 
     /** Petición JSON a Omnisync. Lanza excepción con el mensaje de error del servidor. */
     static JSONObject call(String method, String path, JSONObject body, String token, int timeoutMs) throws Exception {
-        HttpURLConnection c = (HttpURLConnection) new URL(API + path).openConnection();
+        return callUrl(method, API + path, body, token, timeoutMs);
+    }
+
+    /** API de autoinstalación de kits. */
+    static JSONObject kit(String method, String path, JSONObject body) throws Exception {
+        return callUrl(method, SERVER + "/api/public/kit" + path, body, null, 20000);
+    }
+
+    static JSONObject callUrl(String method, String fullUrl, JSONObject body, String token, int timeoutMs) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(fullUrl).openConnection();
         c.setRequestMethod(method);
         c.setConnectTimeout(15000);
         c.setReadTimeout(timeoutMs);

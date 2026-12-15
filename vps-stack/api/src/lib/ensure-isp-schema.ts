@@ -730,6 +730,64 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS router_config_settings_global ON router_config_settings ((tenant_id IS NULL)) WHERE tenant_id IS NULL`,
+    // Autoinstalación de antenas por el cliente (routes/install.ts)
+    // Ajustes por ISP: usuario/clave/IP con que la app entra a las antenas de los kits
+    // y la clave WiFi general de los sectores por marca.
+    `CREATE TABLE IF NOT EXISTS install_settings (
+       id SERIAL PRIMARY KEY,
+       tenant_id UUID UNIQUE,
+       ubnt_ip TEXT NOT NULL DEFAULT '192.168.1.20',
+       ubnt_user TEXT,
+       ubnt_pass TEXT,
+       ubnt_wifi_key TEXT,
+       mk_ip TEXT NOT NULL DEFAULT '192.168.88.1',
+       mk_user TEXT,
+       mk_pass TEXT,
+       mk_api_port INTEGER NOT NULL DEFAULT 8728,
+       mk_wifi_key TEXT,
+       support_phone TEXT,
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS install_settings_global ON install_settings ((tenant_id IS NULL)) WHERE tenant_id IS NULL`,
+    // Sectores a los que se puede conectar un kit (kind: airmax = Ubiquiti, mikrotik)
+    `CREATE TABLE IF NOT EXISTS install_sectors (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       tenant_id UUID,
+       name TEXT NOT NULL,
+       ssid TEXT NOT NULL,
+       kind TEXT NOT NULL,
+       wifi_key TEXT,
+       tower TEXT,
+       latitude DOUBLE PRECISION,
+       longitude DOUBLE PRECISION,
+       azimuth INTEGER,
+       enabled BOOLEAN NOT NULL DEFAULT true,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS install_sectors_t ON install_sectors (tenant_id)`,
+    // Kits entregados al cliente: el QR lleva solo el código
+    `CREATE TABLE IF NOT EXISTS install_kits (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       tenant_id UUID,
+       code TEXT NOT NULL UNIQUE,
+       brand TEXT NOT NULL,
+       model TEXT,
+       mac TEXT,
+       antenna_ip TEXT,
+       pppoe_user TEXT,
+       client_name TEXT,
+       client_phone TEXT,
+       notes TEXT,
+       status TEXT NOT NULL DEFAULT 'ready',
+       created_by UUID,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       assigned_at TIMESTAMPTZ,
+       started_at TIMESTAMPTZ,
+       done_at TIMESTAMPTZ,
+       progress JSONB,
+       result JSONB
+     )`,
+    `CREATE INDEX IF NOT EXISTS install_kits_t ON install_kits (tenant_id, created_at DESC)`,
     // Asistencia remota del router del cliente (lib/assist.ts): registro de cada sesión
     `CREATE TABLE IF NOT EXISTS assist_sessions (
        id UUID PRIMARY KEY,

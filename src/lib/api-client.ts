@@ -474,6 +474,23 @@ export const monitorApi = {
 };
 
 // ─── Respaldos de configuración y cambios de los MikroTik ───────────
+export const installApi = {
+  settings: async () => unwrapData<any>(await apiGet<any>('/install/settings')),
+  saveSettings: async (d: any) => unwrapData<any>(await apiPut<any>('/install/settings', d)),
+  sectors: async () => unwrapArray<any>(await apiGet<any>('/install/sectors')),
+  createSector: async (d: any) => unwrapData<any>(await apiPost<any>('/install/sectors', d)),
+  updateSector: async (id: string, d: any) => unwrapData<any>(await apiPut<any>(`/install/sectors/${id}`, d)),
+  deleteSector: async (id: string) => unwrapData<any>(await apiDelete<any>(`/install/sectors/${id}`)),
+  kits: async () => unwrapArray<any>(await apiGet<any>('/install/kits')),
+  createKit: async (d: any) => unwrapData<any>(await apiPost<any>('/install/kits', d)),
+  updateKit: async (id: string, d: any) => unwrapData<any>(await apiPut<any>(`/install/kits/${id}`, d)),
+  kitStatus: async (id: string, status: string) => unwrapData<any>(await apiPost<any>(`/install/kits/${id}/status`, { status })),
+  deleteKit: async (id: string) => unwrapData<any>(await apiDelete<any>(`/install/kits/${id}`)),
+  tenantName: async (): Promise<string | null> => {
+    try { const r: any = await apiGet<any>('/tenants/me'); return r?.data?.name || r?.name || null; } catch { return null; }
+  },
+};
+
 export const assistApi = {
   list: async () => unwrapArray<any>(await apiGet<any>('/assist/sessions')),
   create: async () => unwrapData<any>(await apiPost<any>('/assist/sessions', {})),

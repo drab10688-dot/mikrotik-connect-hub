@@ -35,7 +35,8 @@ public class MainActivity extends Activity {
     private static final int BLUE = Color.parseColor("#1f6f8b");
     private final Handler ui = new Handler(Looper.getMainLooper());
 
-    private LinearLayout askBox, liveBox;
+    private LinearLayout homeBox, askBox, liveBox;
+    private boolean asking = false;
     private EditText code;
     private Button go;
     private TextView status, liveTitle, liveTime;
@@ -90,10 +91,22 @@ public class MainActivity extends Activity {
         root.addView(logo, new LinearLayout.LayoutParams(dp(170), dp(170)));
         root.addView(text(getString(R.string.app_name), 24, true, Color.parseColor("#112233")));
 
-        // ── Pedir código ──
+        // ── Inicio: dos opciones ──
+        homeBox = new LinearLayout(this);
+        homeBox.setOrientation(LinearLayout.VERTICAL);
+        homeBox.addView(text("¿Qué quieres hacer?", 16, false, Color.DKGRAY));
+        Button install = button("📡  Instalar mi antena", true);
+        install.setOnClickListener(v -> InstallActivity.open(this));
+        homeBox.addView(install);
+        Button wifi = button("🔑  Cambiar contraseña WiFi", false);
+        wifi.setOnClickListener(v -> { asking = true; status.setText(""); });
+        homeBox.addView(wifi);
+        root.addView(homeBox);
+
+        // ── Pedir código de asistencia ──
         askBox = new LinearLayout(this);
         askBox.setOrientation(LinearLayout.VERTICAL);
-        askBox.addView(text("Conéctate al WiFi de tu casa y escribe el código que te dio el técnico.", 16, false, Color.DKGRAY));
+        askBox.addView(text("Un técnico entrará a tu router para cambiar la clave. Conéctate al WiFi de tu casa y escribe el código que te dio el técnico.", 16, false, Color.DKGRAY));
         code = new EditText(this);
         code.setInputType(InputType.TYPE_CLASS_NUMBER);
         code.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
@@ -106,6 +119,9 @@ public class MainActivity extends Activity {
         go = button("Continuar", true);
         go.setOnClickListener(v -> lookup());
         askBox.addView(go);
+        Button back = button("Volver", false);
+        back.setOnClickListener(v -> { asking = false; status.setText(""); });
+        askBox.addView(back);
         root.addView(askBox);
 
         // ── Asistencia activa ──
@@ -135,7 +151,8 @@ public class MainActivity extends Activity {
         @Override
         public void run() {
             boolean live = AssistService.running;
-            askBox.setVisibility(live ? View.GONE : View.VISIBLE);
+            homeBox.setVisibility(!live && !asking ? View.VISIBLE : View.GONE);
+            askBox.setVisibility(!live && asking ? View.VISIBLE : View.GONE);
             liveBox.setVisibility(live ? View.VISIBLE : View.GONE);
             if (live) {
                 String who = AssistService.isp.isEmpty() ? "tu proveedor" : AssistService.isp;
