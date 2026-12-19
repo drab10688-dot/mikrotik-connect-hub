@@ -91,6 +91,51 @@ function UispCard() {
 
 type PlanRow = { plan_id: number; plan_name: string; profile: string };
 
+/** Logo del técnico: se ve en su app (inicio, cada paso y la pantalla final que ve el cliente). */
+function TechLogo({ tech }: { tech: any }) {
+  const qc = useQueryClient();
+  const [ver, setVer] = useState<string>(tech?.logo_updated || "");
+  const [has, setHas] = useState<boolean>(!!tech?.has_logo);
+  const upload = useMutation({
+    mutationFn: async (file: File) => {
+      if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) throw new Error("El logo debe ser PNG, JPG o WEBP");
+      if (file.size > 1024 * 1024) throw new Error("El logo debe pesar menos de 1 MB");
+      const data = await new Promise<string>((ok, bad) => {
+        const r = new FileReader();
+        r.onload = () => ok(String(r.result).split(",")[1] || "");
+        r.onerror = () => bad(new Error("No se pudo leer el archivo"));
+        r.readAsDataURL(file);
+      });
+      return techsApi.setLogo(tech.id, { data, mime: file.type });
+    },
+    onSuccess: (d: any) => { setHas(true); setVer(d?.logo_updated || String(Date.now())); toast.success("Logo guardado"); qc.invalidateQueries({ queryKey: ["techs"] }); },
+    onError: (e: any) => toast.error(e?.message || "No se pudo subir el logo"),
+  });
+  const remove = useMutation({
+    mutationFn: () => techsApi.removeLogo(tech.id),
+    onSuccess: () => { setHas(false); toast.success("Logo quitado"); qc.invalidateQueries({ queryKey: ["techs"] }); },
+    onError: (e: any) => toast.error(e?.message || "No se pudo quitar"),
+  });
+  return (
+    <div className="space-y-2 rounded-md border p-3">
+      <div className="text-sm font-semibold">Logo en su app</div>
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex h-16 w-40 items-center justify-center rounded border bg-white">
+          {has ? <img src={`/api/public/tech/logo/${tech.id}?v=${encodeURIComponent(ver)}`} alt="Logo" className="max-h-14 max-w-36 object-contain" />
+            : <span className="text-xs text-muted-foreground">Logo de Omnisync</span>}
+        </div>
+        <label className="cursor-pointer">
+          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden"
+            onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = ""; }} />
+          <span className="inline-flex h-9 items-center rounded-md border px-3 text-sm">{upload.isPending ? "Subiendo…" : has ? "Cambiar logo" : "Subir logo"}</span>
+        </label>
+        {has && <Button size="sm" variant="ghost" onClick={() => remove.mutate()} disabled={remove.isPending}>Quitar</Button>}
+      </div>
+      <p className="text-xs text-muted-foreground">PNG, JPG o WEBP de menos de 1 MB, mejor horizontal y con fondo blanco o transparente. La app lo toma al iniciar sesión, sin reinstalar.</p>
+    </div>
+  );
+}
+
 function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; onClose: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState<any>({});
@@ -102,6 +147,7 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
       um_customer: tech?.um_customer || "", ip_ranges: tech?.ip_ranges || "",
       crm_org_id: tech?.crm_org_id ?? null, crm_org_name: tech?.crm_org_name || "",
       plan_map: (tech?.plan_map || []) as PlanRow[],
+      antennas: (tech?.antennas || []).map((a: any) => ({ ...a, pass: "" })),
     });
     setUmDevice(tech?.um_device_id || "");
   }, [open, tech]);
@@ -177,6 +223,46 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
           <div className="space-y-1.5"><Label>{tech ? "Nueva contraseña (vacío = no cambiar)" : "Contraseña"}</Label>
             <Input type="password" autoComplete="new-password" value={f.password || ""} onChange={(e) => setF({ ...f, password: e.target.value })} /></div>
           <div className="flex items-end gap-2 pb-2"><Switch checked={!!f.active} onCheckedChange={(v) => setF({ ...f, active: v })} /> <span className="text-sm">Activo</span></div>
+        </div>
+
+        {tech?.id && <TechLogo tech={tech} />}
+
+        <div className="space-y-2 rounded-md border p-3">
+          <div className="text-sm font-semibold">Acceso a sus antenas</div>
+          <p className="text-xs text-muted-foreground">
+            Usuario y clave de la configuración inicial con la que este técnico deja las antenas. La app los prueba primero; después los generales
+            de Kits → Ajustes y los de fábrica. En MikroTik solo importa el puerto de la API (el de Winbox no).
+          </p>
+          {(f.antennas || []).map((a: any, i: number) => {
+            const set = (k: string, v: any) => setF({ ...f, antennas: f.antennas.map((x: any, j: number) => (j === i ? { ...x, [k]: v } : x)) });
+            return (
+              <div key={i} className="grid grid-cols-2 gap-2 md:grid-cols-[110px_1fr_1fr_1fr_90px_auto]">
+                <Select value={a.brand} onValueChange={(v) => set("brand", v)}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="mikrotik">MikroTik</SelectItem>
+                    <SelectItem value="ubiquiti">Ubiquiti</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Input value={a.ip || ""} onChange={(e) => set("ip", e.target.value.trim())} placeholder="IP de la antena" />
+                <Input value={a.user || ""} onChange={(e) => set("user", e.target.value)} placeholder="Usuario" autoComplete="off" />
+                <Input type="password" autoComplete="new-password" value={a.pass || ""} onChange={(e) => set("pass", e.target.value)}
+                  placeholder={a.pass_set ? "Guardada" : "Clave"} />
+                <Input value={a.brand === "mikrotik" ? String(a.api_port ?? 8728) : "—"} disabled={a.brand !== "mikrotik"}
+                  onChange={(e) => set("api_port", e.target.value.replace(/[^0-9]/g, ""))} placeholder="API" title="Puerto de la API" />
+                <Button size="icon" variant="ghost" onClick={() => setF({ ...f, antennas: f.antennas.filter((_: any, j: number) => j !== i) })}>
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
+            );
+          })}
+          {(f.antennas || []).length < 6 && (
+            <Button size="sm" variant="outline" onClick={() => setF({
+              ...f, antennas: [...(f.antennas || []), { brand: "mikrotik", ip: "192.168.88.1", user: "", pass: "", api_port: 8728 }],
+            })}>
+              <Plus className="mr-1.5 h-4 w-4" /> Agregar datos de antena
+            </Button>
+          )}
         </div>
 
         <div className="space-y-3 rounded-md border p-3">

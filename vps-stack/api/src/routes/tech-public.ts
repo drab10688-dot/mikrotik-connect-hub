@@ -73,6 +73,19 @@ async function crmPlans(tenantId: string): Promise<any[]> {
   return plans;
 }
 
+/** Logo del técnico (no es secreto: lo ve el cliente en la pantalla final). */
+techPublicRouter.get('/logo/:id', async (req: Request, res: Response) => {
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(404).end();
+    const { rows } = await pool.query(`SELECT logo, logo_mime FROM tech_installers WHERE id = $1 AND logo IS NOT NULL`, [req.params.id]);
+    if (!rows[0]) return res.status(404).end();
+    res.setHeader('Content-Type', rows[0].logo_mime);
+    res.setHeader('Cache-Control', 'public, max-age=86400');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.end(rows[0].logo);
+  } catch { res.status(500).end(); }
+});
+
 techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
   try {
     const t = req.tech;
@@ -82,7 +95,12 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
       const p: any = prices.get(m.plan_id);
       return { id: m.plan_id, name: p?.name || m.plan_name, download: p?.download ?? null, upload: p?.upload ?? null, price: p?.price ?? null };
     });
+    // Primero los datos del técnico, luego los generales de Ajustes (la app suma los de fábrica)
+    const own = (Array.isArray(t.antennas) ? t.antennas : []).map((a: any) => ({
+      brand: a.brand, ip: a.ip, user: a.user, pass: unsealSecret(a.pass_enc) || '', ...(a.brand === 'mikrotik' ? { api_port: a.api_port || 8728 } : {}),
+    }));
     const antennas = [
+      ...own,
       { brand: 'ubiquiti', ip: st?.ubnt_ip || '192.168.1.20', user: st?.ubnt_user || '', pass: st?.ubnt_pass || '' },
       { brand: 'mikrotik', ip: st?.mk_ip || '192.168.88.1', user: st?.mk_user || '', pass: st?.mk_pass || '', api_port: st?.mk_api_port || 8728 },
     ].filter((x) => x.user);
@@ -96,6 +114,7 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
     if (!plans.length) missing.push('planes con perfil');
     res.json({
       data: {
+        logo_url: t.logo_mime ? `/api/public/tech/logo/${t.id}?v=${new Date(t.logo_updated || 0).getTime()}` : null,
         name: t.name, isp: isp[0]?.name || '', support_phone: st?.support_phone || null, plans, antennas, missing,
         sectors: sectors.map((x: any) => ({
           name: x.name, ssid: x.ssid, kind: x.kind, tower: x.tower, latitude: x.latitude, longitude: x.longitude,

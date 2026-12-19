@@ -83,6 +83,7 @@ public class TechActivity extends Activity implements LocationListener {
     private volatile boolean linked;
     private String regId, ref, pppUser, pppPass;
 
+    private Bitmap techLogo;   // logo del técnico (Técnicos → Logo en su app)
     private LocationManager locations;
     private Location here;
     private volatile boolean aiming;
@@ -135,6 +136,14 @@ public class TechActivity extends Activity implements LocationListener {
     private void screen(int step, String t) {
         stopAiming();
         box.removeAllViews();
+        if (techLogo != null) {
+            ImageView lg = new ImageView(this);
+            lg.setImageBitmap(techLogo);
+            lg.setAdjustViewBounds(true);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(step == 0 ? 80 : 48));
+            lp.bottomMargin = dp(8);
+            box.addView(lg, lp);
+        }
         if (step > 0) {
             box.addView(new Draw.Steps(this, 4, step));
             TextView s = text("Paso " + step + " de 4", 13, false, Color.GRAY);
@@ -172,6 +181,7 @@ public class TechActivity extends Activity implements LocationListener {
         Net.fitSystemBars(sv);
         prefs = getSharedPreferences("tech", MODE_PRIVATE);
         locations = (LocationManager) getSystemService(LOCATION_SERVICE);
+        techLogo = loadLogo();
         token = prefs.getString("token", null);
         if (token == null) login(null); else loadMe();
     }
@@ -187,10 +197,12 @@ public class TechActivity extends Activity implements LocationListener {
     // ── Inicio de sesión ──
     private void login(String err) {
         screen(0, "Omnisync Técnico");
-        ImageView logo = new ImageView(this);
-        logo.setImageResource(R.drawable.logo);
-        logo.setAdjustViewBounds(true);
-        box.addView(logo, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(90)));
+        if (techLogo == null) {
+            ImageView logo = new ImageView(this);
+            logo.setImageResource(R.drawable.logo);
+            logo.setAdjustViewBounds(true);
+            box.addView(logo, 0, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(90)));
+        }
         para("Entra con el usuario y la contraseña que te dio el administrador.");
         final EditText user = field("Usuario", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, prefs.getString("user", ""));
         final EditText pass = field("Contraseña", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, null);
@@ -227,6 +239,7 @@ public class TechActivity extends Activity implements LocationListener {
             try {
                 JSONObject r = Net.tech("GET", "/me", null, token, 30000);
                 prefs.edit().putString("me", r.toString()).apply();
+                syncLogo(r.isNull("logo_url") ? null : r.optString("logo_url", null));
                 ui.post(() -> { me = r; home(); });
             } catch (Net.ApiError e) {
                 final String m = e.getMessage();
@@ -236,6 +249,50 @@ public class TechActivity extends Activity implements LocationListener {
                 ui.post(() -> homeOffline(m));
             }
         });
+    }
+
+    // ── Logo del técnico ──
+    private java.io.File logoFile() { return new java.io.File(getFilesDir(), "logo-tecnico.img"); }
+
+    private Bitmap loadLogo() {
+        java.io.File f = logoFile();
+        if (!f.exists()) return null;
+        BitmapFactory.Options o = new BitmapFactory.Options();
+        o.inJustDecodeBounds = true;
+        BitmapFactory.decodeFile(f.getPath(), o);
+        int sample = 1;
+        while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= 800) sample *= 2;
+        BitmapFactory.Options o2 = new BitmapFactory.Options();
+        o2.inSampleSize = sample;
+        return BitmapFactory.decodeFile(f.getPath(), o2);
+    }
+
+    /** Descarga el logo si cambió (corre en segundo plano). null = sin logo propio. */
+    private void syncLogo(String url) {
+        String have = prefs.getString("logo_url", null);
+        if (url == null) {
+            if (have != null || logoFile().exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                logoFile().delete();
+                prefs.edit().remove("logo_url").apply();
+                ui.post(() -> techLogo = null);
+            }
+            return;
+        }
+        if (url.equals(have) && logoFile().exists()) return;
+        try {
+            java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(Net.SERVER + url).openConnection();
+            c.setConnectTimeout(15000); c.setReadTimeout(20000);
+            if (c.getResponseCode() != 200) { c.disconnect(); return; }
+            byte[] data = Net.readAll(c.getInputStream());
+            c.disconnect();
+            if (data.length < 100 || data.length > 1024 * 1024 || BitmapFactory.decodeByteArray(data, 0, data.length) == null) return;
+            java.io.FileOutputStream out = new java.io.FileOutputStream(logoFile());
+            out.write(data); out.close();
+            prefs.edit().putString("logo_url", url).apply();
+            final Bitmap b = loadLogo();
+            ui.post(() -> techLogo = b);
+        } catch (Exception ignored) { }
     }
 
     /** Sin internet: se puede seguir con la última configuración guardada. */

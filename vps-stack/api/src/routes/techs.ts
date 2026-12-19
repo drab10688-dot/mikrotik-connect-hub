@@ -90,13 +90,49 @@ techsRouter.get('/options', async (req: AuthRequest, res: Response) => {
 });
 
 // ─── Técnicos ──────────────────────────────────────────────────────────
-const PUBLIC_COLS = `id, name, username, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, created_at, last_login_at, (pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set`;
+const PUBLIC_COLS = `id, name, username, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, created_at, last_login_at, (pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set,
+  (logo IS NOT NULL) AS has_logo, logo_updated, antennas`;
+
+// Datos de acceso a las antenas del técnico: la clave va cifrada y nunca sale al panel
+interface TechAntenna { brand: 'ubiquiti' | 'mikrotik'; ip: string; user: string; api_port: number | null; pass_enc: string | null }
+const antKey = (a: { brand: string; ip: string; user: string }) => `${a.brand}|${a.ip}|${a.user}`;
+
+function pub(r: any) {
+  if (!r) return r;
+  const list: TechAntenna[] = Array.isArray(r.antennas) ? r.antennas : [];
+  return { ...r, antennas: list.map(({ pass_enc, ...a }) => ({ ...a, pass_set: !!pass_enc })) };
+}
+
+/** Valida las filas; clave vacía = la que ya tenía esa misma marca/IP/usuario. */
+function parseAntennas(b: any, old: TechAntenna[]): { ok: true; list: TechAntenna[] } | { ok: false; error: string } {
+  const rows = Array.isArray(b?.antennas) ? b.antennas : [];
+  if (rows.length > 6) return { ok: false, error: 'Máximo 6 datos de antena por técnico' };
+  const prev = new Map(old.map((a) => [antKey(a), a.pass_enc]));
+  const list: TechAntenna[] = [];
+  for (const x of rows) {
+    const brand = x?.brand === 'mikrotik' ? 'mikrotik' : x?.brand === 'ubiquiti' ? 'ubiquiti' : null;
+    if (!brand) return { ok: false, error: 'Marca de antena inválida' };
+    const ip = String(x?.ip || '').trim();
+    if (!/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.test(ip) || ip.split('.').some((n) => Number(n) > 255))
+      return { ok: false, error: `IP de antena inválida: ${ip || '(vacía)'}` };
+    const user = String(x?.user || '').trim();
+    if (!/^[\x21-\x7e]{1,64}$/.test(user)) return { ok: false, error: 'Usuario de antena inválido' };
+    const port = brand === 'mikrotik' ? Number(x?.api_port || 8728) : null;
+    if (port !== null && (!Number.isInteger(port) || port < 1 || port > 65535)) return { ok: false, error: 'Puerto de la API inválido' };
+    const pass = String(x?.pass ?? '');
+    if (pass.length > 128) return { ok: false, error: 'Clave de antena demasiado larga' };
+    const a = { brand, ip, user } as const;
+    const pass_enc = pass === '-' ? null : pass ? sealSecret(pass) : prev.get(antKey(a)) ?? null;
+    list.push({ ...a, api_port: port, pass_enc });
+  }
+  return { ok: true, list };
+}
 
 techsRouter.get('/', async (req: AuthRequest, res: Response) => {
   const t = tenantOf(req, res); if (!t) return;
   try {
     const { rows } = await pool.query(`SELECT ${PUBLIC_COLS} FROM tech_installers WHERE tenant_id = $1 ORDER BY name`, [t]);
-    res.json({ data: rows });
+    res.json({ data: rows.map(pub) });
   } catch (e) { fail(res, e); }
 });
 
@@ -150,13 +186,15 @@ techsRouter.post('/', async (req: AuthRequest, res: Response) => {
     const v = (r as { ok: true; v: TechInput }).v;
     const pp = pppoePass(req.body);
     if ('error' in pp) return res.status(400).json({ error: pp.error });
+    const an = parseAntennas(req.body, []);
+    if ('error' in an) return res.status(400).json({ error: an.error });
     const { rows } = await pool.query(
-      `INSERT INTO tech_installers (tenant_id, name, username, pass_hash, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, pppoe_pass_enc)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING ${PUBLIC_COLS}`,
+      `INSERT INTO tech_installers (tenant_id, name, username, pass_hash, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, pppoe_pass_enc, antennas)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING ${PUBLIC_COLS}`,
       [t, v.name, v.username, await bcrypt.hash(pass, 12), v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name, JSON.stringify(v.plan_map),
-        pp.keep ? null : (pp as { enc: string | null }).enc]
+        pp.keep ? null : (pp as { enc: string | null }).enc, JSON.stringify((an as { list: TechAntenna[] }).list)]
     );
-    res.json({ data: rows[0] });
+    res.json({ data: pub(rows[0]) });
   } catch (e: any) {
     if (e?.code === '23505') return res.status(400).json({ error: 'Ese usuario ya existe: elige otro' });
     fail(res, e);
@@ -174,20 +212,57 @@ techsRouter.put('/:id', async (req: AuthRequest, res: Response) => {
     const v = (r as { ok: true; v: TechInput }).v;
     const pp = pppoePass(req.body);
     if ('error' in pp) return res.status(400).json({ error: pp.error });
+    const { rows: cur } = await pool.query(`SELECT antennas FROM tech_installers WHERE id = $1 AND tenant_id = $2`, [req.params.id, t]);
+    if (!cur[0]) return res.status(404).json({ error: 'Técnico no encontrado' });
+    const an = parseAntennas(req.body, cur[0].antennas || []);
+    if ('error' in an) return res.status(400).json({ error: an.error });
     const { rows } = await pool.query(
-      `UPDATE tech_installers SET name=$3, username=$4, active=$5, um_device_id=$6, um_customer=$7, ip_ranges=$8, crm_org_id=$9,
+      `UPDATE tech_installers SET antennas = $15, name=$3, username=$4, active=$5, um_device_id=$6, um_customer=$7, ip_ranges=$8, crm_org_id=$9,
               crm_org_name=$10, plan_map=$11, pass_hash = COALESCE($12, pass_hash),
               pppoe_pass_enc = CASE WHEN $13 THEN pppoe_pass_enc ELSE $14 END
         WHERE id = $1 AND tenant_id = $2 RETURNING ${PUBLIC_COLS}`,
       [req.params.id, t, v.name, v.username, v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name,
-        JSON.stringify(v.plan_map), pass ? await bcrypt.hash(pass, 12) : null, pp.keep, pp.keep ? null : (pp as { enc: string | null }).enc]
+        JSON.stringify(v.plan_map), pass ? await bcrypt.hash(pass, 12) : null, pp.keep, pp.keep ? null : (pp as { enc: string | null }).enc,
+        JSON.stringify((an as { list: TechAntenna[] }).list)]
     );
     if (!rows[0]) return res.status(404).json({ error: 'Técnico no encontrado' });
-    res.json({ data: rows[0] });
+    res.json({ data: pub(rows[0]) });
   } catch (e: any) {
     if (e?.code === '23505') return res.status(400).json({ error: 'Ese usuario ya existe: elige otro' });
     fail(res, e);
   }
+});
+
+// ─── Logo del técnico (se ve en su app) ────────────────────────────────
+const LOGO_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
+
+techsRouter.put('/:id/logo', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'Técnico inválido' });
+    const mime = String(req.body?.mime || '');
+    if (!LOGO_MIMES.has(mime)) return res.status(400).json({ error: 'El logo debe ser PNG, JPG o WEBP' });
+    const buf = Buffer.from(String(req.body?.data || ''), 'base64');
+    if (buf.length < 100) return res.status(400).json({ error: 'No llegó la imagen' });
+    if (buf.length > 1024 * 1024) return res.status(400).json({ error: 'El logo debe pesar menos de 1 MB' });
+    const { rows } = await pool.query(
+      `UPDATE tech_installers SET logo = $3, logo_mime = $4, logo_updated = now() WHERE id = $1 AND tenant_id = $2 RETURNING ${PUBLIC_COLS}`,
+      [req.params.id, t, buf, mime]);
+    if (!rows[0]) return res.status(404).json({ error: 'Técnico no encontrado' });
+    res.json({ data: pub(rows[0]) });
+  } catch (e) { fail(res, e); }
+});
+
+techsRouter.delete('/:id/logo', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'Técnico inválido' });
+    const { rows } = await pool.query(
+      `UPDATE tech_installers SET logo = NULL, logo_mime = NULL, logo_updated = now() WHERE id = $1 AND tenant_id = $2 RETURNING ${PUBLIC_COLS}`,
+      [req.params.id, t]);
+    if (!rows[0]) return res.status(404).json({ error: 'Técnico no encontrado' });
+    res.json({ data: pub(rows[0]) });
+  } catch (e) { fail(res, e); }
 });
 
 techsRouter.delete('/:id', async (req: AuthRequest, res: Response) => {
