@@ -113,12 +113,15 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
   useEffect(() => { if (opt?.um?.device_id && !umDevice) setUmDevice(opt.um.device_id); }, [opt, umDevice]);
 
   const customer = opt?.um?.customers?.find((c: any) => c.login === f.um_customer);
-  // Solo los perfiles del customer: los suyos y los que ya usan sus usuarios (Danilo_Diaz usa los SRN de surandes)
+  // Solo los perfiles asignados al customer; si no tiene, los que usan sus clientes (Danilo_Diaz usa los SRN de surandes)
   const profileOptions: { name: string; own: boolean }[] = useMemo(() => {
     const all: { name: string; owner: string }[] = opt?.um?.profiles || [];
     const out: { name: string; own: boolean }[] = all.filter((p) => p.owner === f.um_customer).map((p) => ({ name: p.name, own: true }));
-    for (const u of (customer?.used || []) as { name: string }[]) {
-      if (!out.some((o) => o.name === u.name) && all.some((p) => p.name === u.name)) out.push({ name: u.name, own: false });
+    // Sin perfiles propios: los que ya usan sus clientes
+    if (!out.length) {
+      for (const u of (customer?.used || []) as { name: string }[]) {
+        if (!out.some((o) => o.name === u.name) && all.some((p) => p.name === u.name)) out.push({ name: u.name, own: false });
+      }
     }
     for (const m of (f.plan_map as PlanRow[] | undefined) || []) {
       if (m.profile && !out.some((o) => o.name === m.profile)) out.push({ name: m.profile, own: false });
