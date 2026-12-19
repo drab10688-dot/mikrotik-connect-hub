@@ -90,7 +90,7 @@ techsRouter.get('/options', async (req: AuthRequest, res: Response) => {
 });
 
 // ─── Técnicos ──────────────────────────────────────────────────────────
-const PUBLIC_COLS = `id, name, username, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, created_at, last_login_at`;
+const PUBLIC_COLS = `id, name, username, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, created_at, last_login_at, (pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set`;
 
 techsRouter.get('/', async (req: AuthRequest, res: Response) => {
   const t = tenantOf(req, res); if (!t) return;
@@ -131,6 +131,15 @@ async function validate(t: string, b: any): Promise<{ ok: true; v: TechInput } |
 
 const passOk = (p: string) => p.length >= 8 && p.length <= 72;
 
+/** Contraseña PPPoE estándar: '' = no cambiar, '-' = quitar (se genera una al azar por cliente). */
+function pppoePass(b: any): { keep: true } | { keep: false; enc: string | null } | { error: string } {
+  const p = String(b?.pppoe_password ?? '');
+  if (!p) return { keep: true };
+  if (p === '-') return { keep: false, enc: null };
+  if (!/^[\x21-\x7e]{4,64}$/.test(p) || /["'\\]/.test(p)) return { error: 'La contraseña PPPoE debe tener de 4 a 64 caracteres, sin espacios ni comillas' };
+  return { keep: false, enc: sealSecret(p) };
+}
+
 techsRouter.post('/', async (req: AuthRequest, res: Response) => {
   const t = tenantOf(req, res); if (!t) return;
   try {
@@ -139,10 +148,13 @@ techsRouter.post('/', async (req: AuthRequest, res: Response) => {
     const pass = String(req.body?.password || '');
     if (!passOk(pass)) return res.status(400).json({ error: 'La contraseña del técnico debe tener al menos 8 caracteres' });
     const v = (r as { ok: true; v: TechInput }).v;
+    const pp = pppoePass(req.body);
+    if ('error' in pp) return res.status(400).json({ error: pp.error });
     const { rows } = await pool.query(
-      `INSERT INTO tech_installers (tenant_id, name, username, pass_hash, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${PUBLIC_COLS}`,
-      [t, v.name, v.username, await bcrypt.hash(pass, 12), v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name, JSON.stringify(v.plan_map)]
+      `INSERT INTO tech_installers (tenant_id, name, username, pass_hash, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, pppoe_pass_enc)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING ${PUBLIC_COLS}`,
+      [t, v.name, v.username, await bcrypt.hash(pass, 12), v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name, JSON.stringify(v.plan_map),
+        pp.keep ? null : (pp as { enc: string | null }).enc]
     );
     res.json({ data: rows[0] });
   } catch (e: any) {
@@ -160,12 +172,15 @@ techsRouter.put('/:id', async (req: AuthRequest, res: Response) => {
     const pass = String(req.body?.password || '');
     if (pass && !passOk(pass)) return res.status(400).json({ error: 'La contraseña del técnico debe tener al menos 8 caracteres' });
     const v = (r as { ok: true; v: TechInput }).v;
+    const pp = pppoePass(req.body);
+    if ('error' in pp) return res.status(400).json({ error: pp.error });
     const { rows } = await pool.query(
       `UPDATE tech_installers SET name=$3, username=$4, active=$5, um_device_id=$6, um_customer=$7, ip_ranges=$8, crm_org_id=$9,
-              crm_org_name=$10, plan_map=$11, pass_hash = COALESCE($12, pass_hash)
+              crm_org_name=$10, plan_map=$11, pass_hash = COALESCE($12, pass_hash),
+              pppoe_pass_enc = CASE WHEN $13 THEN pppoe_pass_enc ELSE $14 END
         WHERE id = $1 AND tenant_id = $2 RETURNING ${PUBLIC_COLS}`,
       [req.params.id, t, v.name, v.username, v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name,
-        JSON.stringify(v.plan_map), pass ? await bcrypt.hash(pass, 12) : null]
+        JSON.stringify(v.plan_map), pass ? await bcrypt.hash(pass, 12) : null, pp.keep, pp.keep ? null : (pp as { enc: string | null }).enc]
     );
     if (!rows[0]) return res.status(404).json({ error: 'Técnico no encontrado' });
     res.json({ data: rows[0] });

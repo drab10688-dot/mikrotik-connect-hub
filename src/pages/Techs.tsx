@@ -98,7 +98,7 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
   useEffect(() => {
     if (!open) return;
     setF({
-      name: tech?.name || "", username: tech?.username || "", password: "", active: tech?.active ?? true,
+      name: tech?.name || "", username: tech?.username || "", password: "", pppoe_password: "", active: tech?.active ?? true,
       um_customer: tech?.um_customer || "", ip_ranges: tech?.ip_ranges || "",
       crm_org_id: tech?.crm_org_id ?? null, crm_org_name: tech?.crm_org_name || "",
       plan_map: (tech?.plan_map || []) as PlanRow[],
@@ -213,6 +213,17 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
                 Hoy usa: {customer.nets.map((n: any) => `${n.net}.x (${n.count})`).join(", ")}. Omnisync da la siguiente IP libre revisando todo el User Manager.
               </p>
             )}
+          </div>
+          <div className="space-y-1.5">
+            <Label>Contraseña PPPoE de sus clientes</Label>
+            <Input type="password" autoComplete="new-password" value={f.pppoe_password || ""}
+              onChange={(e) => setF({ ...f, pppoe_password: e.target.value })}
+              placeholder={tech?.pppoe_pass_set ? "Guardada (vacío = no cambiar)" : "Vacío = una al azar por cliente"} />
+            <p className="text-xs text-muted-foreground">
+              {tech?.pppoe_pass_set
+                ? "Todos sus clientes nuevos quedan con la contraseña guardada. Escribe - (un guion) para volver a una al azar por cliente."
+                : "Si usas la misma contraseña para todos, escríbela aquí. Se guarda cifrada y no se vuelve a mostrar."}
+            </p>
           </div>
         </div>
 

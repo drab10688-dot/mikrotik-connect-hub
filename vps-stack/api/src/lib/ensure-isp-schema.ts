@@ -721,6 +721,7 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        last_login_at TIMESTAMPTZ
      )`,
     `CREATE UNIQUE INDEX IF NOT EXISTS tech_installers_user ON tech_installers (lower(username))`,
+    `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS pppoe_pass_enc TEXT`,
     `CREATE TABLE IF NOT EXISTS tech_registrations (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
        tenant_id UUID NOT NULL,

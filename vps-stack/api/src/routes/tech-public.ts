@@ -141,10 +141,10 @@ techPublicRouter.post('/registrations', techAuth, async (req: TechReq, res: Resp
     } else {
       const { rows } = await pool.query(
         `INSERT INTO tech_registrations (tenant_id, tech_id, tech_name, ref, client, plan_id, plan_name, profile, um_device_id, um_customer,
-                                         mac, macs, brand, model, signal, sector)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
+                                         mac, macs, brand, model, signal, sector, pppoe_pass_enc)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
         [t.tenant_id, t.id, t.name, newRef(), JSON.stringify(client), planId, plan.plan_name, plan.profile, t.um_device_id, t.um_customer,
-          macs[0] ? prettyMac(macs[0]) : null, macs, str(ant.brand, 20) || null, str(ant.model, 60) || null, num(ant.signal), str(ant.sector, 80) || null]
+          macs[0] ? prettyMac(macs[0]) : null, macs, str(ant.brand, 20) || null, str(ant.model, 60) || null, num(ant.signal), str(ant.sector, 80) || null, t.pppoe_pass_enc || null]
       );
       id = rows[0].id;
       for (const p of photos) {

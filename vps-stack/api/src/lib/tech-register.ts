@@ -191,6 +191,8 @@ async function stepNms(r: any, c: UispConn) {
   const body: any = {
     deviceId: null, hostname: name, deviceRole: 'router', siteId: r.site_id, ipAddress: r.ip, pingEnabled: false,
     note: `Omnisync ${r.ref} · PPPoE ${r.pppoe_user || ''}`,
+    // UISP falla con 500 si no llega la lista de interfaces (aunque sea opcional)
+    interfaces: [{ id: null, position: 0, name: 'wan', mac: r.mac || null, type: 'eth', addresses: [`${r.ip}/32`] }],
   };
   if (r.mac) body.macAddress = r.mac;
   if (r.model) body.modelName = s(r.model, 60);
