@@ -727,7 +727,7 @@ public class TechActivity extends Activity implements LocationListener {
 
     private void submit(final TextView msg, final Button go) {
         msg.setTextColor(Color.DKGRAY);
-        msg.setText("Registrando en el User Manager, el CRM y UISP… (hasta 2 minutos)");
+        msg.setText("Registrando… (hasta 2 minutos)");
         bg(() -> {
             try {
                 if (here != null) { client.put("lat", here.getLatitude()); client.put("lng", here.getLongitude()); }
@@ -750,32 +750,26 @@ public class TechActivity extends Activity implements LocationListener {
         });
     }
 
-    private static final String[][] STEP_LABEL = {
-            {"um", "Usuario PPPoE en el User Manager"}, {"crm_client", "Cliente en el CRM"}, {"crm_service", "Servicio con el plan"},
-            {"nms_device", "Antena en UISP"}, {"docs", "Fotos en documentos"}};
-
+    /**
+     * Al técnico no se le muestra qué se creó por detrás: si ya hay usuario PPPoE
+     * se escribe en la antena y se comprueba; si no, solo el código del registro.
+     * El detalle queda en el panel (Técnicos → Registros).
+     */
     private void result(JSONObject r) {
         regId = r.optString("id");
         ref = r.optString("ref");
         JSONObject p = r.optJSONObject("pppoe");
         if (p != null) { pppUser = p.optString("user"); pppPass = p.optString("pass"); }
-        screen(4, r.isNull("error") ? "Cliente registrado" : "Registro guardado");
-        TextView rt = para("Código del registro: " + ref);
-        rt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        JSONObject steps = r.optJSONObject("steps");
-        for (String[] s : STEP_LABEL) {
-            JSONObject st = steps != null ? steps.optJSONObject(s[0]) : null;
-            boolean ok = st != null && st.optBoolean("ok");
-            TextView t = para((ok ? "✅ " : st != null ? "⚠️ " : "· ") + s[1] + (st != null && !st.optString("info").isEmpty() ? "\n    " + st.optString("info") : ""));
-            t.setTextColor(ok ? GREEN : st != null ? Color.parseColor("#8a5300") : Color.GRAY);
-        }
-        if (!r.isNull("error")) para("Lo que falló quedó guardado: puedes reintentar aquí o el administrador lo reintenta desde el panel.");
-        final TextView msg = para("");
         if (pppUser != null) {
-            if (antenna != null) button("Escribir el PPPoE en la antena y comprobar", true, v -> writePppoe(msg));
-            else button("Comprobar conexión", true, v -> verify());
+            if (antenna != null) writePppoe(); else verify();
+            return;
         }
-        if (!r.isNull("error")) button("Reintentar lo que falló", pppUser == null, v -> retry(msg));
+        screen(0, "No se pudo terminar el registro");
+        para("Los datos y las fotos quedaron guardados y el administrador ya recibió el aviso.");
+        TextView rt = para("Código: " + ref);
+        rt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        final TextView msg = para("");
+        button("Reintentar", true, v -> retry(msg));
         button("Ir al inicio", false, v -> home());
     }
 
@@ -792,23 +786,24 @@ public class TechActivity extends Activity implements LocationListener {
         });
     }
 
-    private void writePppoe(final TextView msg) {
-        msg.setTextColor(Color.DKGRAY);
-        msg.setText("Escribiendo el usuario PPPoE en la antena…");
+    private void writePppoe() {
+        screen(0, "Comprobando conexión…");
+        add(new Draw.Scan(this));
+        para("Configurando la antena…");
         bg(() -> {
             try {
                 try { antenna.configure(null, null, pppUser, pppPass); }
                 catch (Exception first) { antenna.login(); antenna.configure(null, null, pppUser, pppPass); }
-                ui.post(this::verify);
             } catch (Exception e) {
-                final String m = e.getMessage();
-                ui.post(() -> error(msg, "No se pudo escribir el PPPoE: " + m + "\n\nEscríbelo a mano: usuario " + pppUser));
+                final String d = "No se pudo escribir el PPPoE en la antena: " + e.getMessage();
+                try { Net.tech("POST", "/registrations/" + regId + "/report", new JSONObject().put("detail", d), token, 20000); } catch (Exception ignored) { }
             }
+            ui.post(this::verify);
         });
     }
 
     private void verify() {
-        screen(0, "Comprobando la conexión…");
+        screen(0, "Comprobando conexión…");
         add(new Draw.Scan(this));
         final TextView msg = para("Esperando que el cliente conecte (hasta 3 minutos).");
         bg(() -> {
@@ -828,10 +823,10 @@ public class TechActivity extends Activity implements LocationListener {
             try { Net.tech("POST", "/registrations/" + regId + "/report", new JSONObject().put("detail", detail), token, 20000); } catch (Exception ignored) { }
             ui.post(() -> {
                 screen(0, "Todavía no conecta");
-                para("El cliente quedó registrado y el administrador recibió el aviso. Revisa el enlace y el usuario PPPoE de la antena.");
-                TextView t = para("Código: " + ref + "\nUsuario PPPoE: " + pppUser);
+                para("El cliente quedó registrado y el administrador recibió el aviso. Revisa que la antena esté enlazada y vuelve a comprobar.");
+                TextView t = para("Código: " + ref);
                 t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                if (antenna != null) button("Volver a escribir el PPPoE", false, v -> writePppoe(para("")));
+                if (antenna != null) button("Volver a configurar la antena", false, v -> writePppoe());
                 button("Volver a comprobar", true, v -> verify());
                 button("Ir al inicio", false, v -> home());
             });
