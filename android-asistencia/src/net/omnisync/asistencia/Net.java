@@ -82,12 +82,22 @@ final class Net {
     }
 
     static JSONObject callUrl(String method, String fullUrl, JSONObject body, String token, int timeoutMs) throws Exception {
+        return send(method, fullUrl, body, token != null ? "X-Assist-Token" : null, token, timeoutMs);
+    }
+
+    /** API de la app Omnisync Técnico (token del técnico). */
+    static JSONObject tech(String method, String path, JSONObject body, String bearer, int timeoutMs) throws Exception {
+        return send(method, SERVER + "/api/public/tech" + path, body, bearer != null ? "Authorization" : null,
+                bearer != null ? "Bearer " + bearer : null, timeoutMs);
+    }
+
+    private static JSONObject send(String method, String fullUrl, JSONObject body, String header, String value, int timeoutMs) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(fullUrl).openConnection();
         c.setRequestMethod(method);
         c.setConnectTimeout(15000);
         c.setReadTimeout(timeoutMs);
         c.setRequestProperty("Accept", "application/json");
-        if (token != null) c.setRequestProperty("X-Assist-Token", token);
+        if (header != null) c.setRequestProperty(header, value);
         if (body != null) {
             byte[] b = body.toString().getBytes(StandardCharsets.UTF_8);
             c.setDoOutput(true);

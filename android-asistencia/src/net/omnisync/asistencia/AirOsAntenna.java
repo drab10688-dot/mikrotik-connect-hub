@@ -251,6 +251,8 @@ final class AirOsAntenna implements Antenna {
             String mac = m.group(1).toUpperCase(java.util.Locale.ROOT);
             if (!mac.startsWith("00:00:00") && !id.macs.contains(mac)) id.macs.add(mac);
         }
+        java.util.regex.Matcher dm = java.util.regex.Pattern.compile("\"devmodel\"\\s*:\\s*\"([^\"]{1,60})\"").matcher(st);
+        if (dm.find()) id.model = dm.group(1);
         return id;
     }
 

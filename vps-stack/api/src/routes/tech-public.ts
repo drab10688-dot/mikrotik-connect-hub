@@ -1,0 +1,225 @@
+import { Router, Request, Response, NextFunction } from 'express';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { pool } from '../lib/db';
+import { getUispConn, listInternetPlans, unsealSecret } from '../lib/uisp';
+import { newRef, runRegistration } from '../lib/tech-register';
+import { pppoeOnline, pppoeTrace, notifyIsp, settingsRow } from './install';
+
+/**
+ * API de la app "Omnisync Técnico" (/api/public/tech). El técnico entra con
+ * el usuario que el admin le creó en Técnicos; el token dura 30 días y deja
+ * de servir si el técnico se desactiva o se borra.
+ */
+export const techPublicRouter = Router();
+
+const SECRET = () => process.env.JWT_SECRET || 'changeme';
+const str = (x: unknown, max = 200) => String(x ?? '').trim().slice(0, max);
+const num = (x: unknown) => (x === null || x === undefined || x === '' || !Number.isFinite(Number(x)) ? null : Number(x));
+const normMac = (m: unknown) => String(m || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+const prettyMac = (m: string) => (m.length === 12 ? m.match(/../g)!.join(':') : m);
+
+// Freno simple a intentos de clave
+const tries = new Map<string, { n: number; at: number }>();
+function tooMany(key: string): boolean {
+  const now = Date.now();
+  const t = tries.get(key);
+  if (!t || now - t.at > 15 * 60_000) { tries.set(key, { n: 1, at: now }); return false; }
+  t.n++;
+  return t.n > 10;
+}
+
+interface TechReq extends Request { tech?: any }
+
+async function techAuth(req: TechReq, res: Response, next: NextFunction) {
+  try {
+    const h = String(req.headers.authorization || '');
+    const token = h.startsWith('Bearer ') ? h.slice(7) : '';
+    const d: any = jwt.verify(token, SECRET());
+    if (d?.typ !== 'tech' || !d.tid) throw new Error('token');
+    const { rows } = await pool.query(`SELECT * FROM tech_installers WHERE id = $1 AND active`, [d.tid]);
+    if (!rows[0]) return res.status(401).json({ error: 'Tu usuario de técnico ya no está activo. Habla con el administrador.' });
+    req.tech = rows[0];
+    next();
+  } catch {
+    res.status(401).json({ error: 'Vuelve a iniciar sesión' });
+  }
+}
+
+techPublicRouter.post('/login', async (req: Request, res: Response) => {
+  try {
+    const username = str(req.body?.username, 40).toLowerCase();
+    const password = String(req.body?.password || '');
+    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
+    if (tooMany(`${ip}|${username}`)) return res.status(429).json({ error: 'Demasiados intentos. Espera 15 minutos.' });
+    const { rows } = await pool.query(`SELECT * FROM tech_installers WHERE lower(username) = $1`, [username]);
+    const t = rows[0];
+    if (!t || !(await bcrypt.compare(password, t.pass_hash))) return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
+    if (!t.active) return res.status(403).json({ error: 'Tu usuario está desactivado' });
+    await pool.query(`UPDATE tech_installers SET last_login_at = now() WHERE id = $1`, [t.id]);
+    const token = jwt.sign({ tid: t.id, typ: 'tech' }, SECRET(), { expiresIn: '30d' });
+    res.json({ data: { token, name: t.name } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+// Precios de los planes (cache 10 min por ISP)
+const planCache = new Map<string, { at: number; plans: any[] }>();
+async function crmPlans(tenantId: string): Promise<any[]> {
+  const hit = planCache.get(tenantId);
+  if (hit && Date.now() - hit.at < 600_000) return hit.plans;
+  const c = await getUispConn(tenantId);
+  const plans = c?.crmKey ? await listInternetPlans(c).catch(() => []) : [];
+  planCache.set(tenantId, { at: Date.now(), plans });
+  return plans;
+}
+
+techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const t = req.tech;
+    const st = await settingsRow(t.tenant_id);
+    const prices = new Map((await crmPlans(t.tenant_id)).map((p: any) => [p.id, p]));
+    const plans = (t.plan_map || []).map((m: any) => {
+      const p: any = prices.get(m.plan_id);
+      return { id: m.plan_id, name: p?.name || m.plan_name, download: p?.download ?? null, upload: p?.upload ?? null, price: p?.price ?? null };
+    });
+    const antennas = [
+      { brand: 'ubiquiti', ip: st?.ubnt_ip || '192.168.1.20', user: st?.ubnt_user || '', pass: st?.ubnt_pass || '' },
+      { brand: 'mikrotik', ip: st?.mk_ip || '192.168.88.1', user: st?.mk_user || '', pass: st?.mk_pass || '', api_port: st?.mk_api_port || 8728 },
+    ].filter((x) => x.user);
+    const { rows: sectors } = await pool.query(
+      `SELECT name, ssid, kind, tower, latitude, longitude, wifi_key FROM install_sectors
+        WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled ORDER BY tower NULLS LAST, name`, [t.tenant_id]);
+    const { rows: isp } = await pool.query(`SELECT name FROM tenants WHERE id = $1`, [t.tenant_id]);
+    const missing: string[] = [];
+    if (!t.um_customer) missing.push('customer del User Manager');
+    if (!t.ip_ranges) missing.push('rangos de IP');
+    if (!plans.length) missing.push('planes con perfil');
+    res.json({
+      data: {
+        name: t.name, isp: isp[0]?.name || '', support_phone: st?.support_phone || null, plans, antennas, missing,
+        sectors: sectors.map((x: any) => ({
+          name: x.name, ssid: x.ssid, kind: x.kind, tower: x.tower, latitude: x.latitude, longitude: x.longitude,
+          wifi_key_ubnt: x.wifi_key || st?.ubnt_wifi_key || '', wifi_key_mk: x.wifi_key || st?.mk_wifi_key || '',
+        })),
+      },
+    });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+const PHOTO_KINDS = new Set(['mac', 'cedula', 'recibo']);
+
+techPublicRouter.post('/registrations', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const t = req.tech;
+    const b = req.body || {};
+    const cl = b.client || {};
+    const client = {
+      first_name: str(cl.first_name, 80), last_name: str(cl.last_name, 80), cedula: str(cl.cedula, 30).replace(/[^0-9A-Za-z-]/g, ''),
+      phone: str(cl.phone, 30), email: str(cl.email, 120), address: str(cl.address, 200), city: str(cl.city, 80),
+      lat: num(cl.lat), lng: num(cl.lng),
+    };
+    if (!client.first_name || !client.last_name) return res.status(400).json({ error: 'Faltan nombre y apellido del cliente' });
+    if (!client.cedula) return res.status(400).json({ error: 'Falta la cédula del cliente' });
+    if (!client.phone) return res.status(400).json({ error: 'Falta el teléfono del cliente' });
+    const planId = Number(b.plan_id);
+    const plan = (t.plan_map || []).find((m: any) => m.plan_id === planId);
+    if (!plan) return res.status(400).json({ error: 'Ese plan no está habilitado para ti' });
+    const ant = b.antenna || {};
+    const macs = (Array.isArray(ant.macs) ? ant.macs : []).map(normMac).filter((m: string) => m.length === 12).slice(0, 8);
+    const photos = (Array.isArray(b.photos) ? b.photos : [])
+      .filter((p: any) => PHOTO_KINDS.has(p?.kind) && typeof p?.data === 'string')
+      .map((p: any) => ({ kind: p.kind, mime: p.mime === 'image/png' ? 'image/png' : 'image/jpeg', data: Buffer.from(p.data, 'base64') }))
+      .filter((p: any) => p.data.length > 2000 && p.data.length < 4 * 1024 * 1024);
+    if (!photos.some((p: any) => p.kind === 'mac')) return res.status(400).json({ error: 'Falta la foto de la etiqueta con la MAC' });
+    // Mismo técnico, misma cédula en los últimos 10 min: es el mismo registro repetido
+    const { rows: dup } = await pool.query(
+      `SELECT id FROM tech_registrations WHERE tech_id = $1 AND client->>'cedula' = $2 AND created_at > now() - interval '10 minutes'
+        ORDER BY created_at DESC LIMIT 1`, [t.id, client.cedula]);
+    let id: string;
+    if (dup[0]) {
+      id = dup[0].id;
+    } else {
+      const { rows } = await pool.query(
+        `INSERT INTO tech_registrations (tenant_id, tech_id, tech_name, ref, client, plan_id, plan_name, profile, um_device_id, um_customer,
+                                         mac, macs, brand, model, signal, sector)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16) RETURNING id`,
+        [t.tenant_id, t.id, t.name, newRef(), JSON.stringify(client), planId, plan.plan_name, plan.profile, t.um_device_id, t.um_customer,
+          macs[0] ? prettyMac(macs[0]) : null, macs, str(ant.brand, 20) || null, str(ant.model, 60) || null, num(ant.signal), str(ant.sector, 80) || null]
+      );
+      id = rows[0].id;
+      for (const p of photos) {
+        await pool.query(`INSERT INTO tech_reg_photos (reg_id, kind, mime, data) VALUES ($1,$2,$3,$4)`, [id, p.kind, p.mime, p.data]);
+      }
+    }
+    const out = await runRegistration(id);
+    const { rows: r } = await pool.query(`SELECT ref, pppoe_user, pppoe_pass_enc, ip FROM tech_registrations WHERE id = $1`, [id]);
+    if (out.error) {
+      notifyIsp(t.tenant_id, `⚠️ Registro ${r[0].ref} de ${t.name} (${client.first_name} ${client.last_name}) quedó incompleto: ${out.error}. Revísalo en Omnisync → Técnicos.`).catch(() => undefined);
+    }
+    res.json({
+      data: {
+        id, ref: r[0].ref, ip: r[0].ip, steps: out.steps, error: out.error,
+        pppoe: out.steps?.um?.ok ? { user: r[0].pppoe_user, pass: unsealSecret(r[0].pppoe_pass_enc) } : null,
+      },
+    });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+async function ownReg(req: TechReq, res: Response) {
+  if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) { res.status(400).json({ error: 'Registro inválido' }); return null; }
+  const { rows } = await pool.query(`SELECT * FROM tech_registrations WHERE id = $1 AND tech_id = $2`, [req.params.id, req.tech.id]);
+  if (!rows[0]) { res.status(404).json({ error: 'Registro no encontrado' }); return null; }
+  return rows[0];
+}
+
+techPublicRouter.post('/registrations/:id/retry', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const reg = await ownReg(req, res); if (!reg) return;
+    const out = await runRegistration(reg.id);
+    const { rows: r } = await pool.query(`SELECT pppoe_user, pppoe_pass_enc, ip FROM tech_registrations WHERE id = $1`, [reg.id]);
+    res.json({ data: { id: reg.id, ref: reg.ref, ip: r[0].ip, steps: out.steps, error: out.error,
+      pppoe: out.steps?.um?.ok ? { user: r[0].pppoe_user, pass: unsealSecret(r[0].pppoe_pass_enc) } : null } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+/** ¿Ya conectó el PPPoE del cliente? */
+techPublicRouter.post('/registrations/:id/check', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const reg = await ownReg(req, res); if (!reg) return;
+    const sig = num(req.body?.signal);
+    if (sig !== null) await pool.query(`UPDATE tech_registrations SET signal = $2 WHERE id = $1`, [reg.id, sig]);
+    const online = reg.status === 'online' || await pppoeOnline(reg.tenant_id, reg.pppoe_user, reg.macs || []);
+    if (online && reg.status !== 'online') {
+      await pool.query(`UPDATE tech_registrations SET status = 'online', online_at = now() WHERE id = $1`, [reg.id]);
+      const cl = reg.client || {};
+      const pend = Object.entries(reg.steps || {}).filter(([, v]: any) => !v?.ok).map(([k]) => k);
+      notifyIsp(reg.tenant_id,
+        `✅ Cliente instalado por ${reg.tech_name}: ${cl.first_name} ${cl.last_name} · ${reg.plan_name} · ${reg.pppoe_user} (${reg.ip})` +
+        `${reg.sector ? ` · ${reg.sector}` : ''}${sig !== null ? ` ${sig} dBm` : ''}` +
+        (pend.length ? `\n⚠️ Falta: ${pend.join(', ')} (reintenta en Omnisync → Técnicos)` : '')).catch(() => undefined);
+    }
+    res.json({ data: { online } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+/** La app no logró conectar el PPPoE: queda pendiente con aviso. */
+techPublicRouter.post('/registrations/:id/report', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const reg = await ownReg(req, res); if (!reg) return;
+    const detail = str(req.body?.detail, 300);
+    const trace = await pppoeTrace(reg.tenant_id, reg.pppoe_user);
+    await pool.query(`UPDATE tech_registrations SET last_error = $2 WHERE id = $1`, [reg.id, `${detail} ${trace}`.trim().slice(0, 600)]);
+    const cl = reg.client || {};
+    notifyIsp(reg.tenant_id, `🕓 Registro ${reg.ref} de ${reg.tech_name} (${cl.first_name} ${cl.last_name}) quedó pendiente: el PPPoE no conectó. ${detail} ${trace}`.trim()).catch(() => undefined);
+    res.json({ data: { ref: reg.ref } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+techPublicRouter.get('/registrations', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT id, ref, status, client->>'first_name' AS first_name, client->>'last_name' AS last_name, plan_name, ip, created_at, online_at, last_error
+         FROM tech_registrations WHERE tech_id = $1 ORDER BY created_at DESC LIMIT 30`, [req.tech.id]);
+    res.json({ data: { items: rows } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});

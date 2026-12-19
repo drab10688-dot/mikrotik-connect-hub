@@ -216,6 +216,10 @@ final class MikroAntenna implements Antenna {
             mac = mac.toUpperCase(java.util.Locale.ROOT);
             if (!id.macs.contains(mac)) id.macs.add(mac);
         }
+        try {
+            List<Map<String, String>> r = cmd("/system/resource/print");
+            if (!r.isEmpty()) id.model = r.get(0).get("board-name");
+        } catch (Exception ignored) { }
         return id;
     }
 

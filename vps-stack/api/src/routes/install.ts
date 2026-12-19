@@ -76,7 +76,7 @@ const macList = (v: any): string[] =>
   Array.isArray(v) ? [...new Set(v.map(normMac).filter((m: string) => m.length === 12 && m !== '000000000000'))].slice(0, 16) as string[] : [];
 
 // ─── Ajustes ───────────────────────────────────────────────────────────
-async function settingsRow(tenantId: string | null) {
+export async function settingsRow(tenantId: string | null) {
   const { rows } = await pool.query(
     `SELECT * FROM install_settings WHERE tenant_id IS NOT DISTINCT FROM $1 LIMIT 1`, [tenantId]);
   return rows[0] || null;
@@ -444,7 +444,7 @@ installPublicRouter.post('/:code/progress', async (req: Request, res: Response) 
  * ¿Está conectado ese cliente? Por usuario PPPoE o por la MAC de su antena
  * (el Caller ID que guarda el monitor de PPPoE de cada router).
  */
-async function pppoeOnline(tenantId: string | null, user: string | null, macs: string[] = []): Promise<boolean> {
+export async function pppoeOnline(tenantId: string | null, user: string | null, macs: string[] = []): Promise<boolean> {
   if (!user && !macs.length) return false;
   const { rows } = await pool.query(
     `SELECT 1 FROM pppoe_sessions p JOIN mikrotik_devices m ON m.id = p.mikrotik_id
@@ -456,7 +456,7 @@ async function pppoeOnline(tenantId: string | null, user: string | null, macs: s
 }
 
 /** Último rastro de ese usuario en los routers (para explicar en el panel por qué no conecta). */
-async function pppoeTrace(tenantId: string | null, user: string | null): Promise<string> {
+export async function pppoeTrace(tenantId: string | null, user: string | null): Promise<string> {
   if (!user) return 'El kit no tiene usuario PPPoE.';
   const { rows } = await pool.query(
     `SELECT m.name, p.is_online, p.last_up, p.last_down, p.caller_id FROM pppoe_sessions p JOIN mikrotik_devices m ON m.id = p.mikrotik_id
@@ -470,7 +470,7 @@ async function pppoeTrace(tenantId: string | null, user: string | null): Promise
     : `El usuario ${user} se vio por última vez en ${r.name}: conectó ${when(r.last_up)}, se desconectó ${when(r.last_down)}.`;
 }
 
-async function notifyIsp(tenantId: string | null, plain: string) {
+export async function notifyIsp(tenantId: string | null, plain: string) {
   const html = plain.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   notifyTelegram(tenantId, html).catch(() => undefined);
   if (tenantId) {

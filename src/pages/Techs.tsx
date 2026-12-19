@@ -11,7 +11,7 @@ import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, HardHat, Link2, Loader2, Pencil, Plus, Save, Trash2, Wifi } from "lucide-react";
+import { AlertTriangle, CheckCircle2, ClipboardList, Copy, HardHat, Link2, Loader2, MessageCircle, Pencil, Plus, RotateCw, Save, Smartphone, Trash2, Wifi } from "lucide-react";
 
 const NONE = "__none__";
 
@@ -261,6 +261,99 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
   );
 }
 
+const APK_URL = `${window.location.origin}/descargas/omnisync-tecnico.apk`;
+
+function AppCard() {
+  const msg = `Descarga la app Omnisync Técnico para registrar clientes: ${APK_URL}`;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-lg"><Smartphone className="h-5 w-5 text-primary" /> App Omnisync Técnico</CardTitle>
+        <CardDescription>El técnico la instala desde este enlace y entra con el usuario y la contraseña que le creas abajo.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap items-center gap-2">
+        <code className="rounded bg-muted px-2 py-1 text-xs">{APK_URL}</code>
+        <Button size="sm" variant="outline" onClick={() => { navigator.clipboard.writeText(APK_URL); toast.success("Enlace copiado"); }}>
+          <Copy className="mr-1.5 h-4 w-4" /> Copiar
+        </Button>
+        <Button size="sm" variant="outline" onClick={() => window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, "_blank")}>
+          <MessageCircle className="mr-1.5 h-4 w-4" /> WhatsApp
+        </Button>
+      </CardContent>
+    </Card>
+  );
+}
+
+const STEP_LABEL: Record<string, string> = {
+  um: "User Manager", crm_client: "Cliente CRM", crm_service: "Servicio", nms_device: "Antena UISP", docs: "Fotos",
+};
+const STATUS: Record<string, { label: string; cls: string }> = {
+  online: { label: "Conectado", cls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400" },
+  pending: { label: "Esperando PPPoE", cls: "bg-sky-500/15 text-sky-700 dark:text-sky-400" },
+  error: { label: "Incompleto", cls: "bg-amber-500/15 text-amber-700 dark:text-amber-400" },
+  creating: { label: "Creando", cls: "bg-muted text-muted-foreground" },
+};
+
+function RegistrationsCard() {
+  const qc = useQueryClient();
+  const { data: regs = [], isLoading } = useQuery({ queryKey: ["tech-regs"], queryFn: () => techsApi.registrations(), refetchInterval: 30_000 });
+  const retry = useMutation({
+    mutationFn: (id: string) => techsApi.retry(id),
+    onSuccess: (d: any) => { d?.error ? toast.error(`Sigue faltando: ${d.error}`) : toast.success("Registro completo"); qc.invalidateQueries({ queryKey: ["tech-regs"] }); },
+    onError: (e: any) => toast.error(e?.message || "No se pudo reintentar"),
+  });
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-lg"><ClipboardList className="h-5 w-5 text-primary" /> Registros de los técnicos</CardTitle>
+        <CardDescription>Cada cliente registrado desde la app: qué se creó y qué falta. Si algo falló, toca Reintentar.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-2">
+        {isLoading && <p className="text-sm text-muted-foreground">Cargando…</p>}
+        {!isLoading && !regs.length && <p className="text-sm text-muted-foreground">Todavía no hay registros.</p>}
+        {regs.map((r: any) => {
+          const st = STATUS[r.status] || STATUS.creating;
+          const missing = Object.keys(STEP_LABEL).filter((k) => !r.steps?.[k]?.ok);
+          return (
+            <div key={r.id} className="space-y-1.5 rounded-md border p-3 text-sm">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">{r.client?.first_name} {r.client?.last_name}</span>
+                  <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${st.cls}`}>{st.label}</span>
+                  <span className="font-mono text-xs text-muted-foreground">{r.ref}</span>
+                </div>
+                {missing.length > 0 && (
+                  <Button size="sm" variant="outline" onClick={() => retry.mutate(r.id)} disabled={retry.isPending}>
+                    {retry.isPending && retry.variables === r.id ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RotateCw className="mr-1.5 h-4 w-4" />} Reintentar
+                  </Button>
+                )}
+              </div>
+              <div className="text-xs text-muted-foreground">
+                {new Date(r.created_at).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })} · {r.tech_name} · {r.plan_name}
+                {r.pppoe_user ? ` · ${r.pppoe_user}` : ""}{r.ip ? ` · ${r.ip}` : ""}{r.mac ? ` · MAC ${r.mac}` : ""}
+                {r.sector ? ` · ${r.sector}${r.signal != null ? ` ${r.signal} dBm` : ""}` : ""}
+                {r.crm_client_id ? ` · cliente CRM #${r.crm_client_id}` : ""}
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {Object.entries(STEP_LABEL).map(([k, label]) => {
+                  const s = r.steps?.[k];
+                  return (
+                    <span key={k} title={s?.info || "Sin intentar"}
+                      className={`rounded border px-1.5 py-0.5 text-[11px] ${s?.ok ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400" : s ? "border-amber-500/40 text-amber-700 dark:text-amber-400" : "text-muted-foreground"}`}>
+                      {s?.ok ? "✓" : s ? "✗" : "·"} {label}
+                    </span>
+                  );
+                })}
+              </div>
+              {r.last_error && <p className="text-xs text-amber-700 dark:text-amber-400">{r.last_error}</p>}
+            </div>
+          );
+        })}
+      </CardContent>
+    </Card>
+  );
+}
+
 export default function Techs() {
   const qc = useQueryClient();
   const [editing, setEditing] = useState<any | null>(null);
@@ -285,6 +378,8 @@ export default function Techs() {
         </header>
 
         <UispCard />
+
+        <AppCard />
 
         <Card>
           <CardHeader className="flex-row items-start justify-between gap-4">
@@ -337,6 +432,8 @@ export default function Techs() {
             </div>
           </CardContent>
         </Card>
+
+        <RegistrationsCard />
       </div>
       <TechDialog open={open} tech={editing} onClose={() => setOpen(false)} />
     </div>

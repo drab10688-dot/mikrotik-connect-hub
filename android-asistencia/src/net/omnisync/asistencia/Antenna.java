@@ -44,6 +44,7 @@ interface Antenna {
 
     final class Identity {
         String pppoeUser;
+        String model;     // modelo de la antena (si la antena lo dice)
         final List<String> macs = new ArrayList<>();
     }
 

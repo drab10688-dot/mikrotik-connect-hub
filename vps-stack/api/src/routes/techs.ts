@@ -6,6 +6,7 @@ import {
   getUispConn, normalizeBaseUrl, sealSecret, testUisp, listOrganizations, listInternetPlans,
 } from '../lib/uisp';
 import { umCatalog, umDevices, parseRanges } from '../lib/user-manager';
+import { runRegistration } from '../lib/tech-register';
 
 /**
  * Panel (admin del ISP): conexión con UISP y técnicos que registran clientes
@@ -180,5 +181,28 @@ techsRouter.delete('/:id', async (req: AuthRequest, res: Response) => {
     if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'Técnico inválido' });
     await pool.query(`DELETE FROM tech_installers WHERE id = $1 AND tenant_id = $2`, [req.params.id, t]);
     res.json({ data: { ok: true } });
+  } catch (e) { fail(res, e); }
+});
+
+// ─── Registros hechos por los técnicos ─────────────────────────────────
+techsRouter.get('/registrations/list', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    const { rows } = await pool.query(
+      `SELECT r.id, r.ref, r.status, r.tech_name, r.client, r.plan_name, r.profile, r.um_customer, r.pppoe_user, r.ip, r.mac, r.brand, r.model,
+              r.signal, r.sector, r.crm_client_id, r.crm_service_id, r.nms_device_id, r.steps, r.last_error, r.created_at, r.online_at,
+              (SELECT array_agg(kind ORDER BY id) FROM tech_reg_photos p WHERE p.reg_id = r.id) AS photos
+         FROM tech_registrations r WHERE r.tenant_id = $1 ORDER BY r.created_at DESC LIMIT 200`, [t]);
+    res.json({ data: rows });
+  } catch (e) { fail(res, e); }
+});
+
+techsRouter.post('/registrations/:id/retry', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'Registro inválido' });
+    const { rows } = await pool.query(`SELECT id FROM tech_registrations WHERE id = $1 AND tenant_id = $2`, [req.params.id, t]);
+    if (!rows[0]) return res.status(404).json({ error: 'Registro no encontrado' });
+    res.json({ data: await runRegistration(rows[0].id) });
   } catch (e) { fail(res, e); }
 });

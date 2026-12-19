@@ -1,0 +1,854 @@
+package net.omnisync.asistencia;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.media.AudioManager;
+import android.media.ToneGenerator;
+import android.net.Network;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.MediaStore;
+import android.text.InputType;
+import android.util.Base64;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * App "Omnisync Técnico": el técnico entra con su usuario, llena los datos del
+ * cliente, toma las fotos (MAC obligatoria), lee la antena (MAC, modelo, señal),
+ * la enlaza a un sector y registra. Omnisync crea el usuario PPPoE en el User
+ * Manager, el cliente y el servicio en el CRM y la antena en UISP; la app
+ * escribe el PPPoE en la antena y comprueba que conecte.
+ */
+public class TechActivity extends Activity implements LocationListener {
+    private static final int BLUE = Color.parseColor("#1f6f8b");
+    private static final int DARK = Color.parseColor("#112233");
+    private static final int RED = Color.parseColor("#b3261e");
+    private static final int GREEN = Color.parseColor("#1e8e3e");
+    private static final int REQ_CAMERA = 10, REQ_GALLERY = 20;
+    private static final String[] KINDS = {"mac", "cedula", "recibo"};
+    private static final String[] KIND_LABEL = {"Etiqueta con la MAC (obligatoria)", "Cédula (opcional)", "Recibo de energía (opcional)"};
+
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private LinearLayout box;
+    private SharedPreferences prefs;
+    private String token;
+    private JSONObject me;
+
+    // Datos del registro en curso
+    private final JSONObject client = new JSONObject();
+    private int planId = -1;
+    private String planName = "";
+    private final Map<String, String> photos = new HashMap<>();
+    private String pendingKind;
+    private Antenna antenna;
+    private String brand, model, sectorName;
+    private final List<String> macs = new ArrayList<>();
+    private volatile Integer signal;
+    private volatile boolean linked;
+    private String regId, ref, pppUser, pppPass;
+
+    private LocationManager locations;
+    private Location here;
+    private volatile boolean aiming;
+    private ToneGenerator tone;
+
+    // ── Pantalla ──
+    private int dp(float v) { return (int) TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, getResources().getDisplayMetrics()); }
+
+    private TextView text(String s, float sp, boolean bold, int color) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(sp); t.setTextColor(color);
+        if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(6), 0, dp(6));
+        box.addView(t);
+        return t;
+    }
+
+    private TextView para(String s) { return text(s, 15, false, Color.DKGRAY); }
+
+    private TextView title(String s) {
+        TextView t = text(s, 22, true, DARK);
+        t.setGravity(Gravity.CENTER);
+        return t;
+    }
+
+    private Button button(String s, boolean primary, View.OnClickListener l) {
+        Button b = new Button(this);
+        b.setText(s); b.setAllCaps(false); b.setTextSize(16);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setCornerRadius(dp(12));
+        if (primary) { bg.setColor(BLUE); b.setTextColor(Color.WHITE); }
+        else { bg.setColor(Color.WHITE); bg.setStroke(dp(1), BLUE); b.setTextColor(BLUE); }
+        b.setBackground(bg);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
+        lp.topMargin = dp(10);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(l);
+        box.addView(b);
+        return b;
+    }
+
+    private EditText field(String hint, int type, String value) {
+        EditText e = new EditText(this);
+        e.setHint(hint); e.setInputType(type); e.setSingleLine(true); e.setTextSize(17);
+        if (value != null) e.setText(value);
+        box.addView(e);
+        return e;
+    }
+
+    private void screen(int step, String t) {
+        stopAiming();
+        box.removeAllViews();
+        if (step > 0) {
+            box.addView(new Draw.Steps(this, 4, step));
+            TextView s = text("Paso " + step + " de 4", 13, false, Color.GRAY);
+            s.setGravity(Gravity.CENTER);
+        }
+        title(t);
+    }
+
+    private void error(TextView where, String msg) { where.setTextColor(RED); where.setText(msg); }
+
+    private void bg(Runnable r) { new Thread(r).start(); }
+
+    private static String msgOf(Exception e) {
+        if (e instanceof Net.ApiError) return e.getMessage();
+        if (e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException || e instanceof java.net.SocketTimeoutException)
+            return "No hay internet. Revisa los datos móviles y vuelve a intentar.";
+        return e.getMessage() != null ? e.getMessage() : "Algo no salió bien";
+    }
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setStatusBarColor(Color.WHITE);
+        if (Build.VERSION.SDK_INT >= 23) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(22), dp(22), dp(22), dp(22));
+        box.setBackgroundColor(Color.WHITE);
+        ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setBackgroundColor(Color.WHITE);
+        sv.addView(box);
+        setContentView(sv);
+        Net.fitSystemBars(sv);
+        prefs = getSharedPreferences("tech", MODE_PRIVATE);
+        locations = (LocationManager) getSystemService(LOCATION_SERVICE);
+        token = prefs.getString("token", null);
+        if (token == null) login(null); else loadMe();
+    }
+
+    @Override
+    protected void onDestroy() {
+        stopAiming();
+        try { locations.removeUpdates(this); } catch (Exception ignored) { }
+        if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).close();
+        super.onDestroy();
+    }
+
+    // ── Inicio de sesión ──
+    private void login(String err) {
+        screen(0, "Omnisync Técnico");
+        ImageView logo = new ImageView(this);
+        logo.setImageResource(R.drawable.logo);
+        logo.setAdjustViewBounds(true);
+        box.addView(logo, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(90)));
+        para("Entra con el usuario y la contraseña que te dio el administrador.");
+        final EditText user = field("Usuario", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, prefs.getString("user", ""));
+        final EditText pass = field("Contraseña", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, null);
+        final TextView msg = para("");
+        if (err != null) error(msg, err);
+        button("Entrar", true, v -> {
+            final String u = user.getText().toString().trim().toLowerCase(Locale.ROOT), p = pass.getText().toString();
+            if (u.isEmpty() || p.isEmpty()) { error(msg, "Escribe usuario y contraseña"); return; }
+            msg.setTextColor(Color.DKGRAY); msg.setText("Entrando…");
+            bg(() -> {
+                try {
+                    JSONObject b = new JSONObject().put("username", u).put("password", p);
+                    JSONObject r = Net.tech("POST", "/login", b, null, 20000);
+                    token = r.optString("token");
+                    prefs.edit().putString("token", token).putString("user", u).apply();
+                    ui.post(this::loadMe);
+                } catch (Exception e) {
+                    final String m = msgOf(e);
+                    ui.post(() -> error(msg, m));
+                }
+            });
+        });
+    }
+
+    private void logout() {
+        prefs.edit().remove("token").apply();
+        token = null; me = null;
+        login(null);
+    }
+
+    private void loadMe() {
+        screen(0, "Cargando…");
+        bg(() -> {
+            try {
+                JSONObject r = Net.tech("GET", "/me", null, token, 30000);
+                prefs.edit().putString("me", r.toString()).apply();
+                ui.post(() -> { me = r; home(); });
+            } catch (Net.ApiError e) {
+                final String m = e.getMessage();
+                ui.post(() -> { if (e.code == 401) { prefs.edit().remove("token").apply(); login(m); } else homeOffline(m); });
+            } catch (Exception e) {
+                final String m = msgOf(e);
+                ui.post(() -> homeOffline(m));
+            }
+        });
+    }
+
+    /** Sin internet: se puede seguir con la última configuración guardada. */
+    private void homeOffline(String m) {
+        String saved = prefs.getString("me", null);
+        if (saved != null) {
+            try { me = new JSONObject(saved); home(); Toasts.show(this, m); return; } catch (Exception ignored) { }
+        }
+        screen(0, "Sin conexión");
+        para(m);
+        button("Intentar de nuevo", true, v -> loadMe());
+    }
+
+    // ── Inicio ──
+    private void home() {
+        screen(0, "Hola, " + me.optString("name"));
+        if (!me.optString("isp").isEmpty()) { TextView t = para(me.optString("isp")); t.setGravity(Gravity.CENTER); }
+        JSONArray miss = me.optJSONArray("missing");
+        if (miss != null && miss.length() > 0) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < miss.length(); i++) sb.append(i > 0 ? ", " : "").append(miss.optString(i));
+            TextView w = para("⚠️ Al administrador le falta configurarte: " + sb + ". Hasta entonces no puedes registrar clientes.");
+            w.setTextColor(Color.parseColor("#8a5300"));
+        }
+        button("Registrar cliente nuevo", true, v -> { resetDraft(); form(null); });
+        final TextView list = text("Tus últimos registros", 17, true, DARK);
+        final LinearLayout items = new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        box.addView(items);
+        bg(() -> {
+            try {
+                final JSONArray arr = Net.tech("GET", "/registrations", null, token, 20000).optJSONArray("items");
+                ui.post(() -> {
+                    if (arr == null || arr.length() == 0) { list.setText("Todavía no has registrado clientes"); return; }
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject o = arr.optJSONObject(i);
+                        String st = o.optString("status");
+                        String label = "online".equals(st) ? "✅ Conectado" : "pending".equals(st) ? "🕓 Esperando conexión" : "error".equals(st) ? "⚠️ Incompleto" : "…";
+                        TextView t = new TextView(this);
+                        t.setText(o.optString("first_name") + " " + o.optString("last_name") + "  ·  " + label + "\n"
+                                + o.optString("plan_name") + "  ·  " + o.optString("ref") + "  ·  " + o.optString("created_at").replace('T', ' ').substring(0, Math.min(16, o.optString("created_at").length())));
+                        t.setTextSize(14); t.setTextColor(Color.DKGRAY); t.setPadding(0, dp(6), 0, dp(6));
+                        items.addView(t);
+                    }
+                });
+            } catch (Exception e) {
+                ui.post(() -> list.setText("No se pudieron cargar tus registros"));
+            }
+        });
+        button("Cerrar sesión", false, v -> logout());
+    }
+
+    private void resetDraft() {
+        try {
+            JSONArray n = client.names();
+            for (int i = 0; n != null && i < n.length(); i++) client.remove(n.optString(i));
+        } catch (Exception ignored) { }
+        planId = -1; planName = ""; photos.clear();
+        if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).close();
+        antenna = null; brand = null; model = null; sectorName = null; macs.clear(); signal = null; linked = false;
+        regId = null; ref = null; pppUser = null; pppPass = null;
+    }
+
+    // ── 1. Datos del cliente ──
+    private void form(String err) {
+        screen(1, "Datos del cliente");
+        startLocation();
+        final EditText first = field("Nombres", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("first_name", null));
+        final EditText last = field("Apellidos", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("last_name", null));
+        final EditText ced = field("Cédula", InputType.TYPE_CLASS_NUMBER, client.optString("cedula", null));
+        final EditText phone = field("Celular", InputType.TYPE_CLASS_PHONE, client.optString("phone", null));
+        final EditText mail = field("Correo (opcional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, client.optString("email", null));
+        final EditText addr = field("Dirección o vereda", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, client.optString("address", null));
+        final EditText city = field("Municipio", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("city", null));
+        text("Plan", 17, true, DARK);
+        final RadioGroup rg = new RadioGroup(this);
+        JSONArray plans = me.optJSONArray("plans");
+        for (int i = 0; plans != null && i < plans.length(); i++) {
+            JSONObject p = plans.optJSONObject(i);
+            RadioButton rb = new RadioButton(this);
+            String extra = !p.isNull("price") ? "  ·  $" + String.format(Locale.ROOT, "%,.0f", p.optDouble("price")).replace(',', '.') : "";
+            rb.setText(p.optString("name") + extra);
+            rb.setTextSize(16);
+            rb.setId(p.optInt("id"));
+            rb.setChecked(p.optInt("id") == planId);
+            rg.addView(rb);
+        }
+        box.addView(rg);
+        final TextView gps = para(here != null ? gpsText() : "Buscando ubicación GPS…");
+        gpsLabel = gps;
+        final TextView msg = para("");
+        if (err != null) error(msg, err);
+        button("Siguiente: fotos", true, v -> {
+            try {
+                client.put("first_name", first.getText().toString().trim());
+                client.put("last_name", last.getText().toString().trim());
+                client.put("cedula", ced.getText().toString().replaceAll("[^0-9]", ""));
+                client.put("phone", phone.getText().toString().trim());
+                client.put("email", mail.getText().toString().trim());
+                client.put("address", addr.getText().toString().trim());
+                client.put("city", city.getText().toString().trim());
+            } catch (Exception ignored) { }
+            if (client.optString("first_name").isEmpty() || client.optString("last_name").isEmpty()) { error(msg, "Faltan nombres y apellidos"); return; }
+            if (client.optString("cedula").length() < 5) { error(msg, "Revisa la cédula"); return; }
+            if (client.optString("phone").replaceAll("[^0-9]", "").length() < 7) { error(msg, "Revisa el celular"); return; }
+            int sel = rg.getCheckedRadioButtonId();
+            if (sel == -1) { error(msg, "Escoge el plan"); return; }
+            planId = sel;
+            RadioButton rb = rg.findViewById(sel);
+            planName = rb != null ? rb.getText().toString() : "";
+            photosScreen();
+        });
+        button("Cancelar", false, v -> home());
+    }
+
+    private TextView gpsLabel;
+
+    private String gpsText() {
+        return String.format(Locale.ROOT, "📍 Ubicación: %.5f, %.5f (±%.0f m)", here.getLatitude(), here.getLongitude(), here.getAccuracy());
+    }
+
+    private void startLocation() {
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION}, 5);
+        } else listenLocation();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] p, int[] r) {
+        if (req == 5 && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) listenLocation();
+        else if (gpsLabel != null) gpsLabel.setText("Sin permiso de ubicación: el cliente queda sin GPS.");
+    }
+
+    @SuppressWarnings("MissingPermission")
+    private void listenLocation() {
+        try {
+            for (String prov : new String[]{LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER}) {
+                if (!locations.isProviderEnabled(prov)) continue;
+                Location l = locations.getLastKnownLocation(prov);
+                if (l != null && (here == null || l.getAccuracy() < here.getAccuracy())) here = l;
+                locations.requestLocationUpdates(prov, 3000, 1, this);
+            }
+        } catch (Exception ignored) { }
+        if (here != null && gpsLabel != null) gpsLabel.setText(gpsText());
+    }
+
+    @Override public void onLocationChanged(Location l) {
+        if (here == null || l.getAccuracy() <= here.getAccuracy() || l.getTime() - here.getTime() > 60000) here = l;
+        if (gpsLabel != null && gpsLabel.getParent() == box) gpsLabel.setText(gpsText());
+    }
+    @Override public void onStatusChanged(String p, int s, Bundle b) { }
+    @Override public void onProviderEnabled(String p) { }
+    @Override public void onProviderDisabled(String p) { }
+
+    // ── 2. Fotos ──
+    private void photosScreen() {
+        screen(2, "Fotos");
+        para("Toma la foto de la etiqueta de la antena donde se vea la MAC, bien enfocada y con luz. La cédula y el recibo son opcionales.");
+        for (int i = 0; i < KINDS.length; i++) {
+            final String kind = KINDS[i];
+            boolean has = photos.containsKey(kind);
+            TextView t = text((has ? "✅ " : "• ") + KIND_LABEL[i], 16, true, has ? GREEN : DARK);
+            t.setPadding(0, dp(14), 0, 0);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            box.addView(row);
+            LinearLayout keep = box;
+            box = row;
+            Button cam = button(has ? "Repetir foto" : "Tomar foto", !has, v -> takePhoto(kind));
+            Button gal = button("Galería", false, v -> pickPhoto(kind));
+            box = keep;
+            LinearLayout.LayoutParams a = new LinearLayout.LayoutParams(0, dp(48), 2f), b = new LinearLayout.LayoutParams(0, dp(48), 1f);
+            a.topMargin = b.topMargin = dp(6); b.leftMargin = dp(8);
+            cam.setLayoutParams(a); gal.setLayoutParams(b);
+        }
+        final TextView msg = para("");
+        button("Siguiente: la antena", true, v -> {
+            if (!photos.containsKey("mac")) { error(msg, "Falta la foto de la etiqueta con la MAC"); return; }
+            antennaScreen();
+        });
+        button("Atrás", false, v -> form(null));
+    }
+
+    private void takePhoto(String kind) {
+        pendingKind = kind;
+        Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        Uri out = TechFiles.uri(kind + ".jpg");
+        i.putExtra(MediaStore.EXTRA_OUTPUT, out);
+        i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try { startActivityForResult(i, REQ_CAMERA); }
+        catch (Exception e) { Toasts.show(this, "No se encontró la cámara: usa Galería"); }
+    }
+
+    private void pickPhoto(String kind) {
+        pendingKind = kind;
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT).setType("image/*").addCategory(Intent.CATEGORY_OPENABLE);
+        try { startActivityForResult(Intent.createChooser(i, "Escoge la foto"), REQ_GALLERY); }
+        catch (Exception e) { Toasts.show(this, "No se pudo abrir la galería"); }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (res != RESULT_OK || pendingKind == null) return;
+        final String kind = pendingKind;
+        final Uri src = req == REQ_CAMERA ? Uri.fromFile(TechFiles.file(this, kind + ".jpg")) : (data != null ? data.getData() : null);
+        if (src == null) return;
+        bg(() -> {
+            String b64 = shrink(src);
+            ui.post(() -> {
+                if (b64 == null) { Toasts.show(this, "No se pudo leer la foto, inténtalo de nuevo"); return; }
+                photos.put(kind, b64);
+                photosScreen();
+            });
+        });
+    }
+
+    /** Foto a máximo 1600 px, JPEG 82 %, en base64 (unos 300–600 KB). */
+    private String shrink(Uri src) {
+        try {
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            InputStream in = getContentResolver().openInputStream(src);
+            BitmapFactory.decodeStream(in, null, o);
+            if (in != null) in.close();
+            int max = Math.max(o.outWidth, o.outHeight), sample = 1;
+            while (max / (sample * 2) >= 1600) sample *= 2;
+            BitmapFactory.Options o2 = new BitmapFactory.Options();
+            o2.inSampleSize = sample;
+            in = getContentResolver().openInputStream(src);
+            Bitmap bm = BitmapFactory.decodeStream(in, null, o2);
+            if (in != null) in.close();
+            if (bm == null) return null;
+            int big = Math.max(bm.getWidth(), bm.getHeight());
+            if (big > 1600) {
+                float k = 1600f / big;
+                bm = Bitmap.createScaledBitmap(bm, Math.round(bm.getWidth() * k), Math.round(bm.getHeight() * k), true);
+            }
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bm.compress(Bitmap.CompressFormat.JPEG, 82, out);
+            return Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    // ── 3. Antena ──
+    private void antennaScreen() {
+        screen(3, "La antena");
+        add(new Draw.Wifi(this));
+        para("Conecta la antena a un router (o al punto de acceso) y conecta el celular a ese WiFi. "
+                + "Si dice \"Esta red no tiene internet\", elige \"Mantener conexión\": los datos móviles siguen funcionando para registrar.");
+        final TextView msg = para("");
+        button("Buscar la antena", true, v -> findAntenna(msg));
+        button("Registrar sin leer la antena", false, v -> {
+            if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).close();
+            antenna = null;
+            confirmScreen();
+        });
+        button("Atrás", false, v -> photosScreen());
+    }
+
+    private void add(View v) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8); lp.bottomMargin = dp(8);
+        box.addView(v, lp);
+    }
+
+    /** Candidatos: los de Ajustes, los de fábrica y la puerta de enlace del WiFi. */
+    private List<JSONObject> candidates() {
+        List<JSONObject> out = new ArrayList<>();
+        JSONArray a = me.optJSONArray("antennas");
+        for (int i = 0; a != null && i < a.length(); i++) out.add(a.optJSONObject(i));
+        String gw = Net.gateway(this);
+        try {
+            out.add(new JSONObject().put("brand", "ubiquiti").put("ip", "192.168.1.20").put("user", "ubnt").put("pass", "ubnt"));
+            out.add(new JSONObject().put("brand", "mikrotik").put("ip", "192.168.88.1").put("user", "admin").put("pass", "").put("api_port", 8728));
+            if (gw != null && !gw.equals("192.168.1.20") && !gw.equals("192.168.88.1")) {
+                for (int i = 0; a != null && i < a.length(); i++) {
+                    JSONObject c = new JSONObject(a.optJSONObject(i).toString());
+                    out.add(c.put("ip", gw));
+                }
+                out.add(new JSONObject().put("brand", "ubiquiti").put("ip", gw).put("user", "ubnt").put("pass", "ubnt"));
+                out.add(new JSONObject().put("brand", "mikrotik").put("ip", gw).put("user", "admin").put("pass", "").put("api_port", 8728));
+            }
+        } catch (Exception ignored) { }
+        return out;
+    }
+
+    private void findAntenna(final TextView msg) {
+        msg.setTextColor(Color.DKGRAY);
+        if (Net.gateway(this) == null) { error(msg, "El celular no está en un WiFi. Conéctalo al WiFi del router de la antena."); return; }
+        msg.setText("Buscando la antena… (hasta 1 minuto)");
+        final List<JSONObject> list = candidates();
+        bg(() -> {
+            Network wifi = Net.wifiNetwork(this);
+            StringBuilder tried = new StringBuilder();
+            Antenna ant = null;
+            String br = null;
+            for (JSONObject a : list) {
+                if (a == null) continue;
+                boolean mk = "mikrotik".equals(a.optString("brand"));
+                Antenna c = mk ? new MikroAntenna(wifi, a.optString("ip"), a.optInt("api_port", 8728), a.optString("user"), a.optString("pass"))
+                        : new AirOsAntenna(wifi, a.optString("ip"), a.optString("user"), a.optString("pass"));
+                try { c.login(); ant = c; br = mk ? "mikrotik" : "ubiquiti"; break; }
+                catch (Exception e) {
+                    if (c instanceof MikroAntenna) ((MikroAntenna) c).close();
+                    tried.append(mk ? "MikroTik " : "Ubiquiti ").append(a.optString("ip")).append(": ").append(e.getMessage()).append("\n");
+                }
+            }
+            if (ant == null) {
+                final String t = tried.toString();
+                ui.post(() -> error(msg, "No encontré la antena o no aceptó la clave.\n\n" + t));
+                return;
+            }
+            antenna = ant; brand = br;
+            macs.clear();
+            try {
+                Antenna.Identity id = ant.identity();
+                macs.addAll(id.macs);
+                model = id.model;
+            } catch (Exception ignored) { }
+            readLink();
+            ui.post(this::antennaInfo);
+        });
+    }
+
+    private void readLink() {
+        try {
+            Antenna.Link l = antenna.link();
+            linked = l.connected;
+            signal = l.connected ? l.signal : null;
+            JSONObject s = l.connected ? sectorBySsid(l.ssid) : null;
+            sectorName = s != null ? s.optString("name") : (l.connected ? l.ssid : null);
+        } catch (Exception e) {
+            linked = false; signal = null;
+        }
+    }
+
+    private JSONObject sectorBySsid(String ssid) {
+        JSONArray s = me.optJSONArray("sectors");
+        for (int i = 0; s != null && ssid != null && i < s.length(); i++) {
+            JSONObject o = s.optJSONObject(i);
+            if (o != null && ssid.equals(o.optString("ssid"))) return o;
+        }
+        return null;
+    }
+
+    private void antennaInfo() {
+        screen(3, "Antena encontrada");
+        para((brand.equals("mikrotik") ? "MikroTik" : "Ubiquiti") + (model != null ? " " + model : ""));
+        para("MAC: " + (macs.isEmpty() ? "no se pudo leer" : macs.get(0)) + (macs.size() > 1 ? "  (+" + (macs.size() - 1) + ")" : ""));
+        TextView l = para(linked ? "Enlazada a " + sectorName + (signal != null ? " con " + signal + " dBm" : "") : "Sin enlace con ninguna torre todavía");
+        l.setTextColor(linked ? GREEN : Color.parseColor("#8a5300"));
+        para("Compara la MAC con la etiqueta de la foto.");
+        if (linked) button("Apuntar con señal en vivo", true, v -> aimScreen());
+        button("Buscar sector y enlazar", !linked, v -> scanScreen());
+        if (linked) button("Siguiente: registrar", true, v -> confirmScreen());
+        button("Atrás", false, v -> antennaScreen());
+    }
+
+    private void scanScreen() {
+        screen(3, "Buscando sectores");
+        add(new Draw.Scan(this));
+        final TextView msg = para("La antena está mirando qué sectores alcanza…");
+        bg(() -> {
+            try {
+                List<Antenna.Seen> seen = antenna.scan();
+                final List<Antenna.Seen> ours = new ArrayList<>();
+                for (Antenna.Seen s : seen) if (sectorBySsid(s.ssid) != null) ours.add(s);
+                Collections.sort(ours, (x, y) -> y.signal - x.signal);
+                ui.post(() -> showSectors(ours));
+            } catch (Exception e) {
+                final String m = e.getMessage();
+                ui.post(() -> { error(msg, "No se pudo escanear: " + m); button("Intentar de nuevo", true, v -> scanScreen()); button("Atrás", false, v -> antennaInfo()); });
+            }
+        });
+    }
+
+    private void showSectors(List<Antenna.Seen> ours) {
+        screen(3, ours.isEmpty() ? "No veo sectores" : "Sectores que ve la antena");
+        if (ours.isEmpty()) para("La antena no ve ningún sector de la lista. Gírala hacia la torre y busca de nuevo.");
+        final TextView msg = para("");
+        for (int i = 0; i < Math.min(ours.size(), 6); i++) {
+            final Antenna.Seen s = ours.get(i);
+            final JSONObject sec = sectorBySsid(s.ssid);
+            button(sec.optString("name") + "  ·  " + s.signal + " dBm", i == 0, v -> applySector(sec, msg));
+        }
+        button("Buscar de nuevo", false, v -> scanScreen());
+        button("Atrás", false, v -> antennaInfo());
+    }
+
+    private void applySector(final JSONObject sec, final TextView msg) {
+        msg.setTextColor(Color.DKGRAY);
+        msg.setText("Configurando la antena en " + sec.optString("name") + "… puede reiniciarse (hasta 1 minuto).");
+        final String key = "mikrotik".equals(brand) ? sec.optString("wifi_key_mk") : sec.optString("wifi_key_ubnt");
+        bg(() -> {
+            try {
+                antenna.configure(sec.optString("ssid"), key, null, null);
+                sectorName = sec.optString("name");
+                ui.post(this::aimScreen);
+            } catch (Exception e) {
+                final String m = e.getMessage();
+                ui.post(() -> error(msg, "No se pudo configurar: " + m));
+            }
+        });
+    }
+
+    private Draw.Gauge gauge;
+    private TextView hint;
+
+    private void aimScreen() {
+        screen(3, "Apunta la antena");
+        gauge = new Draw.Gauge(this);
+        add(gauge);
+        hint = text("Conectando con la torre…", 16, true, Color.DKGRAY);
+        hint.setGravity(Gravity.CENTER);
+        para("Gira despacio. El pitido se acelera cuando la señal mejora.");
+        button("Listo, siguiente: registrar", true, v -> confirmScreen());
+        aiming = true;
+        try { tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 90); } catch (Exception ignored) { }
+        bg(() -> {
+            int fails = 0;
+            while (aiming) {
+                try {
+                    Antenna.Link l = antenna.link();
+                    linked = l.connected; signal = l.connected ? l.signal : null;
+                    JSONObject s = l.connected ? sectorBySsid(l.ssid) : null;
+                    if (s != null) sectorName = s.optString("name");
+                    fails = 0;
+                } catch (Exception e) {
+                    linked = false; signal = null;
+                    if (++fails % 5 == 0) { try { antenna.login(); } catch (Exception ignored) { } }
+                }
+                ui.post(this::paintSignal);
+                try { Thread.sleep(1000); } catch (InterruptedException ignored) { }
+            }
+        });
+        ui.post(beep);
+    }
+
+    private void paintSignal() {
+        if (gauge == null || hint == null) return;
+        Integer s = signal;
+        gauge.target = linked ? s : null;
+        gauge.invalidate();
+        if (!linked || s == null) { hint.setTextColor(Color.DKGRAY); hint.setText("Sin enlace todavía…"); return; }
+        hint.setTextColor(s >= -65 ? GREEN : s >= -72 ? Color.parseColor("#3c9a2e") : s >= -78 ? Color.parseColor("#e0a000") : RED);
+        hint.setText(s + " dBm" + (sectorName != null ? "  ·  " + sectorName : ""));
+    }
+
+    private final Runnable beep = new Runnable() {
+        @Override public void run() {
+            if (!aiming) return;
+            Integer s = signal;
+            long next = 1500;
+            if (linked && s != null) {
+                float q = Math.max(0, Math.min(1, (s + 90) / 40f));
+                next = (long) (1000 - q * 880);
+                if (tone != null) tone.startTone(ToneGenerator.TONE_PROP_BEEP, 60);
+            }
+            ui.postDelayed(this, next);
+        }
+    };
+
+    private void stopAiming() {
+        aiming = false;
+        ui.removeCallbacks(beep);
+        if (tone != null) { try { tone.release(); } catch (Exception ignored) { } tone = null; }
+        gauge = null;
+    }
+
+    // ── 4. Registrar ──
+    private void confirmScreen() {
+        screen(4, "Revisa y registra");
+        para("👤 " + client.optString("first_name") + " " + client.optString("last_name") + "  ·  CC " + client.optString("cedula"));
+        para("📱 " + client.optString("phone") + (client.optString("email").isEmpty() ? "" : "  ·  " + client.optString("email")));
+        para("🏠 " + client.optString("address") + (client.optString("city").isEmpty() ? "" : ", " + client.optString("city")));
+        para("📶 " + planName);
+        para("📷 " + photos.size() + " foto" + (photos.size() == 1 ? "" : "s"));
+        para(antenna != null ? "📡 " + (macs.isEmpty() ? "MAC sin leer" : macs.get(0)) + (signal != null ? "  ·  " + signal + " dBm" : "") + (sectorName != null ? "  ·  " + sectorName : "")
+                : "📡 Sin leer la antena: se usa solo la foto de la MAC");
+        para(here != null ? gpsText() : "📍 Sin GPS");
+        final TextView msg = para("");
+        final Button go = button("Registrar cliente", true, null);
+        go.setOnClickListener(v -> { go.setEnabled(false); submit(msg, go); });
+        button("Corregir datos", false, v -> form(null));
+    }
+
+    private void submit(final TextView msg, final Button go) {
+        msg.setTextColor(Color.DKGRAY);
+        msg.setText("Registrando en el User Manager, el CRM y UISP… (hasta 2 minutos)");
+        bg(() -> {
+            try {
+                if (here != null) { client.put("lat", here.getLatitude()); client.put("lng", here.getLongitude()); }
+                JSONObject b = new JSONObject().put("client", client).put("plan_id", planId);
+                JSONObject ant = new JSONObject().put("macs", new JSONArray(macs));
+                if (brand != null) ant.put("brand", brand);
+                if (model != null) ant.put("model", model);
+                if (signal != null) ant.put("signal", signal);
+                if (sectorName != null) ant.put("sector", sectorName);
+                b.put("antenna", ant);
+                JSONArray ph = new JSONArray();
+                for (String k : KINDS) if (photos.containsKey(k)) ph.put(new JSONObject().put("kind", k).put("mime", "image/jpeg").put("data", photos.get(k)));
+                b.put("photos", ph);
+                final JSONObject r = Net.tech("POST", "/registrations", b, token, 180000);
+                ui.post(() -> result(r));
+            } catch (Exception e) {
+                final String m = msgOf(e);
+                ui.post(() -> { error(msg, m); go.setEnabled(true); });
+            }
+        });
+    }
+
+    private static final String[][] STEP_LABEL = {
+            {"um", "Usuario PPPoE en el User Manager"}, {"crm_client", "Cliente en el CRM"}, {"crm_service", "Servicio con el plan"},
+            {"nms_device", "Antena en UISP"}, {"docs", "Fotos en documentos"}};
+
+    private void result(JSONObject r) {
+        regId = r.optString("id");
+        ref = r.optString("ref");
+        JSONObject p = r.optJSONObject("pppoe");
+        if (p != null) { pppUser = p.optString("user"); pppPass = p.optString("pass"); }
+        screen(4, r.isNull("error") ? "Cliente registrado" : "Registro guardado");
+        TextView rt = para("Código del registro: " + ref);
+        rt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        JSONObject steps = r.optJSONObject("steps");
+        for (String[] s : STEP_LABEL) {
+            JSONObject st = steps != null ? steps.optJSONObject(s[0]) : null;
+            boolean ok = st != null && st.optBoolean("ok");
+            TextView t = para((ok ? "✅ " : st != null ? "⚠️ " : "· ") + s[1] + (st != null && !st.optString("info").isEmpty() ? "\n    " + st.optString("info") : ""));
+            t.setTextColor(ok ? GREEN : st != null ? Color.parseColor("#8a5300") : Color.GRAY);
+        }
+        if (!r.isNull("error")) para("Lo que falló quedó guardado: puedes reintentar aquí o el administrador lo reintenta desde el panel.");
+        final TextView msg = para("");
+        if (pppUser != null) {
+            if (antenna != null) button("Escribir el PPPoE en la antena y comprobar", true, v -> writePppoe(msg));
+            else button("Comprobar conexión", true, v -> verify());
+        }
+        if (!r.isNull("error")) button("Reintentar lo que falló", pppUser == null, v -> retry(msg));
+        button("Ir al inicio", false, v -> home());
+    }
+
+    private void retry(final TextView msg) {
+        msg.setTextColor(Color.DKGRAY); msg.setText("Reintentando…");
+        bg(() -> {
+            try {
+                final JSONObject r = Net.tech("POST", "/registrations/" + regId + "/retry", new JSONObject(), token, 180000);
+                ui.post(() -> result(r));
+            } catch (Exception e) {
+                final String m = msgOf(e);
+                ui.post(() -> error(msg, m));
+            }
+        });
+    }
+
+    private void writePppoe(final TextView msg) {
+        msg.setTextColor(Color.DKGRAY);
+        msg.setText("Escribiendo el usuario PPPoE en la antena…");
+        bg(() -> {
+            try {
+                try { antenna.configure(null, null, pppUser, pppPass); }
+                catch (Exception first) { antenna.login(); antenna.configure(null, null, pppUser, pppPass); }
+                ui.post(this::verify);
+            } catch (Exception e) {
+                final String m = e.getMessage();
+                ui.post(() -> error(msg, "No se pudo escribir el PPPoE: " + m + "\n\nEscríbelo a mano: usuario " + pppUser));
+            }
+        });
+    }
+
+    private void verify() {
+        screen(0, "Comprobando la conexión…");
+        add(new Draw.Scan(this));
+        final TextView msg = para("Esperando que el cliente conecte (hasta 3 minutos).");
+        bg(() -> {
+            for (int i = 0; i < 18; i++) {
+                try {
+                    if (antenna != null) readLink();
+                    JSONObject b = new JSONObject();
+                    if (signal != null) b.put("signal", signal);
+                    JSONObject r = Net.tech("POST", "/registrations/" + regId + "/check", b, token, 20000);
+                    if (r.optBoolean("online")) { ui.post(this::doneScreen); return; }
+                } catch (Exception ignored) { }
+                final int left = (17 - i) * 10;
+                ui.post(() -> { if (msg.getParent() == box) msg.setText("Esperando que el cliente conecte… (" + left + " s)" + (signal != null ? "\nSeñal " + signal + " dBm" : "")); });
+                try { Thread.sleep(10000); } catch (InterruptedException ignored) { }
+            }
+            String detail = "Señal " + (signal != null ? signal + " dBm" : "—") + (linked ? ", enlazada" : ", sin enlace");
+            try { Net.tech("POST", "/registrations/" + regId + "/report", new JSONObject().put("detail", detail), token, 20000); } catch (Exception ignored) { }
+            ui.post(() -> {
+                screen(0, "Todavía no conecta");
+                para("El cliente quedó registrado y el administrador recibió el aviso. Revisa el enlace y el usuario PPPoE de la antena.");
+                TextView t = para("Código: " + ref + "\nUsuario PPPoE: " + pppUser);
+                t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+                if (antenna != null) button("Volver a escribir el PPPoE", false, v -> writePppoe(para("")));
+                button("Volver a comprobar", true, v -> verify());
+                button("Ir al inicio", false, v -> home());
+            });
+        });
+    }
+
+    private void doneScreen() {
+        screen(0, "¡Cliente conectado! 🎉");
+        add(new Draw.Done(this));
+        para(client.optString("first_name") + " " + client.optString("last_name") + " ya tiene internet con " + planName + ".");
+        para("Código: " + ref);
+        button("Registrar otro cliente", true, v -> { resetDraft(); form(null); });
+        button("Ir al inicio", false, v -> home());
+    }
+
+    /** Toast sin depender de la pantalla actual. */
+    static final class Toasts {
+        static void show(android.content.Context c, String m) { android.widget.Toast.makeText(c, m, android.widget.Toast.LENGTH_LONG).show(); }
+    }
+}

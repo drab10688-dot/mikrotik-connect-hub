@@ -1,0 +1,274 @@
+import crypto from 'crypto';
+import { pool } from './db';
+import { getUispConn, crm, nms, sealSecret, unsealSecret, UispConn } from './uisp';
+import {
+  parseRanges, withUmLock, makeUsername, makePassword, nextFreeIp, umState, umCreateUser, umActivateProfile, umUserProfile,
+} from './user-manager';
+
+/**
+ * Registro de un cliente desde la app Omnisync Técnico. Pasos, en orden y
+ * reintentables (cada uno se salta si ya quedó hecho):
+ *   um          usuario PPPoE en el User Manager (customer del técnico,
+ *               siguiente IP libre de sus rangos, perfil del plan)
+ *   crm_client  cliente en el CRM (cédula, contacto, GPS, notas con la MAC)
+ *   crm_service servicio con el plan → su sitio en UISP (unmsClientSiteId)
+ *   nms_device  la antena como equipo de terceros con la IP del cliente
+ *   docs        fotos (MAC del equipo, cédula, recibo) como documentos
+ * Nada se borra si un paso falla: queda guardado y se reintenta desde el panel.
+ */
+
+export type StepName = 'um' | 'crm_client' | 'crm_service' | 'nms_device' | 'docs';
+export const STEPS: StepName[] = ['um', 'crm_client', 'crm_service', 'nms_device', 'docs'];
+
+export const newRef = () => 'T-' + crypto.randomBytes(4).toString('hex').slice(0, 6).toUpperCase();
+
+const s = (x: unknown, max = 200) => String(x ?? '').trim().slice(0, max);
+
+async function setStep(id: string, step: StepName, ok: boolean, info: string | null) {
+  await pool.query(
+    `UPDATE tech_registrations SET steps = jsonb_set(steps, $2, $3::jsonb, true) WHERE id = $1`,
+    [id, `{${step}}`, JSON.stringify({ ok, info, at: new Date().toISOString() })]
+  );
+}
+
+async function load(id: string) {
+  const { rows } = await pool.query(
+    `SELECT r.*, t.ip_ranges, t.crm_org_id AS tech_org FROM tech_registrations r LEFT JOIN tech_installers t ON t.id = r.tech_id WHERE r.id = $1`,
+    [id]
+  );
+  return rows[0];
+}
+
+// ─── Pasos ─────────────────────────────────────────────────────────────
+async function stepUm(r: any, c: UispConn | null) {
+  if (!r.um_device_id || !r.um_customer) throw new Error('El técnico no tiene User Manager o customer asignado');
+  if (!r.profile) throw new Error('El plan no tiene perfil del User Manager asignado');
+  if (r.pppoe_user && r.pppoe_pass_enc) {
+    // Reintento: si el usuario ya existe solo falta (quizá) activar el perfil
+    const u = await umUserProfile(r.um_device_id, r.pppoe_user);
+    if (u.exists) {
+      if (!u.profile) await umActivateProfile(r.um_device_id, r.um_customer, r.pppoe_user, r.profile);
+      return `${r.pppoe_user} · ${r.ip} · ${r.profile}`;
+    }
+  }
+  const ranges = parseRanges(r.ip_ranges || '');
+  if ('error' in ranges || !ranges.ranges.length) throw new Error('El técnico no tiene rangos de IP válidos');
+  return withUmLock(r.um_device_id, async () => {
+    const st = await umState(r.um_device_id);
+    const used = new Set(st.ips);
+    // IP de antenas ya creadas en UISP y de registros en curso
+    if (c?.nmsToken) {
+      const devs = await nms(c, 'GET', '/devices').catch(() => []);
+      for (const d of Array.isArray(devs) ? devs : []) {
+        const ip = String(d?.ipAddress || d?.identification?.ipAddress || '').split('/')[0];
+        if (ip) used.add(ip);
+      }
+    }
+    const { rows: pend } = await pool.query(`SELECT ip FROM tech_registrations WHERE ip IS NOT NULL AND id <> $1`, [r.id]);
+    for (const p of pend) used.add(p.ip);
+    const ip = r.ip && !used.has(r.ip) ? r.ip : nextFreeIp(ranges.ranges, used);
+    if (!ip) throw new Error(`Se acabaron las IP libres en ${r.ip_ranges}: amplía los rangos del técnico`);
+    const username = r.pppoe_user && !st.exists(r.pppoe_user) ? r.pppoe_user : makeUsername(r.client.first_name || '', r.client.last_name || '', st.usernames);
+    const password = unsealSecret(r.pppoe_pass_enc) || makePassword();
+    await pool.query(`UPDATE tech_registrations SET pppoe_user = $2, pppoe_pass_enc = $3, ip = $4 WHERE id = $1`,
+      [r.id, username, sealSecret(password), ip]);
+    await umCreateUser(r.um_device_id, {
+      customer: r.um_customer, username, password, ip, profile: r.profile,
+      comment: `Omnisync ${r.ref} · ${r.tech_name || ''}`,
+    });
+    return `${username} · ${ip} · ${r.profile}`;
+  });
+}
+
+let colombiaId: number | null = null;
+async function countryId(c: UispConn): Promise<number | undefined> {
+  if (colombiaId) return colombiaId;
+  const list = await crm(c, 'GET', '/countries').catch(() => []);
+  const co = (Array.isArray(list) ? list : []).find((x: any) => x.code === 'CO' || /colombia/i.test(x.name || ''));
+  colombiaId = co ? Number(co.id) : null;
+  return colombiaId || undefined;
+}
+
+const attrCache = new Map<string, number | null>();
+/** Atributo personalizado "ID de Cliente" (lo crea si no existe), como el plugin. */
+async function idAttribute(c: UispConn): Promise<number | null> {
+  if (attrCache.has(c.tenantId)) return attrCache.get(c.tenantId)!;
+  const list = await crm(c, 'GET', '/custom-attributes?attributeType=client').catch(() => []);
+  const norm = (v: string) => String(v || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const arr: any[] = Array.isArray(list) ? list : [];
+  let a = arr.find((x) => norm(x.name) === 'id de cliente') || arr.find((x) => norm(x.key) === 'iddecliente')
+    || arr.find((x) => /id\s*de\s*cliente|identificaci|cedula/.test(norm(`${x.name} ${x.key}`)));
+  if (!a) a = await crm(c, 'POST', '/custom-attributes', { name: 'ID de Cliente', attributeType: 'client' }).catch(() => null);
+  const id = a?.id ? Number(a.id) : null;
+  attrCache.set(c.tenantId, id);
+  return id;
+}
+
+function notes(r: any): string {
+  const cl = r.client || {};
+  return [
+    `Registrado por ${r.tech_name || 'técnico'} con Omnisync (${r.ref})`,
+    r.plan_name ? `Plan: ${r.plan_name}` : '',
+    cl.cedula ? `CC: ${cl.cedula}` : '',
+    r.mac ? `MAC antena: ${r.mac}` : '',
+    r.brand || r.model ? `Antena: ${[r.brand, r.model].filter(Boolean).join(' ')}` : '',
+    r.sector ? `Sector: ${r.sector}${r.signal != null ? ` (${r.signal} dBm)` : ''}` : '',
+    r.pppoe_user ? `PPPoE: ${r.pppoe_user} · IP ${r.ip}` : '',
+    cl.lat && cl.lng ? `GPS: ${cl.lat}, ${cl.lng}` : '',
+  ].filter(Boolean).join('\n');
+}
+
+async function stepCrmClient(r: any, c: UispConn) {
+  if (r.crm_client_id) return `Cliente #${r.crm_client_id}`;
+  const cl = r.client || {};
+  const body: any = {
+    clientType: 1, isLead: false,
+    firstName: s(cl.first_name, 80), lastName: s(cl.last_name, 80),
+    street1: s(cl.address, 200) || undefined, city: s(cl.city, 80) || undefined,
+    countryId: await countryId(c),
+    contacts: [{ email: s(cl.email, 120) || null, phone: s(cl.phone, 40) || null, isBilling: true, isContact: true }],
+    note: notes(r),
+  };
+  const orgId = r.tech_org || cl.organization_id;
+  if (orgId) body.organizationId = Number(orgId);
+  if (cl.lat && cl.lng) { body.addressGpsLat = Number(cl.lat); body.addressGpsLon = Number(cl.lng); }
+  if (cl.cedula) {
+    body.companyRegistrationNumber = s(cl.cedula, 40);
+    const attr = await idAttribute(c);
+    if (attr) body.attributes = [{ customAttributeId: attr, value: s(cl.cedula, 40) }];
+  }
+  const out = await crm(c, 'POST', '/clients', body);
+  const id = Number(out?.id);
+  if (!id) throw new Error('El CRM no devolvió el número del cliente');
+  await pool.query(`UPDATE tech_registrations SET crm_client_id = $2 WHERE id = $1`, [r.id, id]);
+  r.crm_client_id = id;
+  return `Cliente #${id}`;
+}
+
+async function stepCrmService(r: any, c: UispConn) {
+  if (!r.crm_client_id) throw new Error('Falta el cliente en el CRM');
+  if (!r.crm_service_id) {
+    if (!r.plan_id) throw new Error('El registro no tiene plan');
+    const plan = await crm(c, 'GET', `/service-plans/${r.plan_id}`);
+    const periods: any[] = (plan?.periods || []).filter((p: any) => p.enabled !== false);
+    const period = periods.find((p: any) => Number(p.period) === 1) || periods[0];
+    if (!period?.id) throw new Error(`El plan "${plan?.name || r.plan_id}" no tiene periodos de facturación en el CRM`);
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, '+0000');
+    const cl = r.client || {};
+    const body: any = { servicePlanPeriodId: Number(period.id), activeFrom: now, invoicingStart: now, note: notes(r) };
+    if (cl.address) body.street1 = s(cl.address, 200);
+    if (cl.city) body.city = s(cl.city, 80);
+    if (cl.lat && cl.lng) { body.addressGpsLat = Number(cl.lat); body.addressGpsLon = Number(cl.lng); }
+    const out = await crm(c, 'POST', `/clients/${r.crm_client_id}/services`, body);
+    const sid = Number(out?.id);
+    if (!sid) throw new Error('El CRM no devolvió el número del servicio');
+    await pool.query(`UPDATE tech_registrations SET crm_service_id = $2 WHERE id = $1`, [r.id, sid]);
+    r.crm_service_id = sid;
+  }
+  // UISP crea el sitio del servicio unos segundos después
+  for (let i = 0; i < 8 && !r.site_id; i++) {
+    const sv = await crm(c, 'GET', `/clients/services/${r.crm_service_id}`).catch(() => null);
+    if (sv?.unmsClientSiteId) {
+      r.site_id = String(sv.unmsClientSiteId);
+      await pool.query(`UPDATE tech_registrations SET site_id = $2 WHERE id = $1`, [r.id, r.site_id]);
+      break;
+    }
+    await new Promise((ok) => setTimeout(ok, 2500));
+  }
+  return `Servicio #${r.crm_service_id}${r.site_id ? '' : ' (UISP todavía no creó su sitio)'}`;
+}
+
+async function stepNms(r: any, c: UispConn) {
+  if (r.nms_device_id) return `Antena ${r.nms_device_id.slice(0, 8)}`;
+  if (!r.ip) throw new Error('Falta la IP del cliente (paso User Manager)');
+  if (!r.site_id && r.crm_service_id) {
+    const sv = await crm(c, 'GET', `/clients/services/${r.crm_service_id}`).catch(() => null);
+    if (sv?.unmsClientSiteId) { r.site_id = String(sv.unmsClientSiteId); await pool.query(`UPDATE tech_registrations SET site_id = $2 WHERE id = $1`, [r.id, r.site_id]); }
+  }
+  if (!r.site_id) throw new Error('UISP todavía no creó el sitio del servicio: reintenta en un minuto');
+  const cl = r.client || {};
+  const name = `${s(cl.first_name, 40)} ${s(cl.last_name, 40)}`.trim().toUpperCase() || r.pppoe_user;
+  const body: any = {
+    deviceId: null, hostname: name, deviceRole: 'router', siteId: r.site_id, ipAddress: r.ip, pingEnabled: false,
+    note: `Omnisync ${r.ref} · PPPoE ${r.pppoe_user || ''}`,
+  };
+  if (r.mac) body.macAddress = r.mac;
+  if (r.model) body.modelName = s(r.model, 60);
+  if (r.brand) body.vendorName = r.brand === 'mikrotik' ? 'MikroTik' : r.brand === 'ubiquiti' ? 'Ubiquiti' : s(r.brand, 30);
+  const out = await nms(c, 'POST', '/devices/blackboxes/config', body);
+  const id = String(out?.deviceId || out?.data?.deviceId || out?.id || '');
+  if (!id) throw new Error('UISP no devolvió el número de la antena');
+  await pool.query(`UPDATE tech_registrations SET nms_device_id = $2 WHERE id = $1`, [r.id, id]);
+  r.nms_device_id = id;
+  return `Antena creada con IP ${r.ip}`;
+}
+
+const PHOTO_LABEL: Record<string, string> = { mac: 'MAC del equipo', cedula: 'Cédula', recibo: 'Recibo de energía' };
+
+async function stepDocs(r: any, c: UispConn) {
+  if (!r.crm_client_id) throw new Error('Falta el cliente en el CRM');
+  const { rows } = await pool.query(`SELECT id, kind, mime, data FROM tech_reg_photos WHERE reg_id = $1 AND NOT uploaded ORDER BY id`, [r.id]);
+  const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+  let n = 0;
+  for (const p of rows) {
+    const ext = p.mime === 'image/png' ? 'png' : 'jpg';
+    await crm(c, 'POST', '/documents', {
+      clientId: r.crm_client_id, name: `${PHOTO_LABEL[p.kind] || p.kind}_${stamp}.${ext}`, file: Buffer.from(p.data).toString('base64'),
+    });
+    await pool.query(`UPDATE tech_reg_photos SET uploaded = true WHERE id = $1`, [p.id]);
+    n++;
+  }
+  const { rows: tot } = await pool.query(`SELECT count(*)::int AS n FROM tech_reg_photos WHERE reg_id = $1`, [r.id]);
+  return `${tot[0].n} foto${tot[0].n === 1 ? '' : 's'} en documentos${n ? '' : ' (ya estaban)'}`;
+}
+
+// ─── Ejecutar ──────────────────────────────────────────────────────────
+export interface RunResult { ok: boolean; steps: Record<string, any>; error: string | null }
+
+const running = new Set<string>();
+
+export async function runRegistration(id: string): Promise<RunResult> {
+  if (running.has(id)) throw new Error('Este registro ya se está procesando');
+  running.add(id);
+  try {
+    const r = await load(id);
+    if (!r) throw new Error('Registro no encontrado');
+    const c = await getUispConn(r.tenant_id);
+    let firstError: string | null = null;
+    for (const step of STEPS) {
+      if (r.steps?.[step]?.ok) continue;
+      // Sin usuario PPPoE no se sigue: la IP es la base de lo demás
+      if (step !== 'um' && !r.steps?.um?.ok && !r.pppoe_user) break;
+      try {
+        let info: string;
+        if (step === 'um') info = await stepUm(r, c);
+        else {
+          if (!c?.crmKey) throw new Error('Falta la conexión con UISP (Técnicos → Conexión con UISP)');
+          if (step === 'crm_client') info = await stepCrmClient(r, c);
+          else if (step === 'crm_service') info = await stepCrmService(r, c);
+          else if (step === 'nms_device') info = await stepNms(r, c);
+          else info = await stepDocs(r, c);
+        }
+        await setStep(id, step, true, info);
+        r.steps = { ...(r.steps || {}), [step]: { ok: true, info } };
+        if (step === 'um') Object.assign(r, await load(id));
+      } catch (e: any) {
+        const msg = String(e?.message || e).replace(/^MikroTik API error: /, '').slice(0, 400);
+        await setStep(id, step, false, msg);
+        r.steps = { ...(r.steps || {}), [step]: { ok: false, info: msg } };
+        firstError = firstError || `${step}: ${msg}`;
+        // Sin cliente en el CRM no tiene sentido intentar servicio, antena ni fotos
+        if (step === 'um' || step === 'crm_client') break;
+      }
+    }
+    const done = STEPS.every((st) => r.steps?.[st]?.ok);
+    await pool.query(
+      `UPDATE tech_registrations SET last_error = $2,
+         status = CASE WHEN status = 'online' THEN 'online' WHEN $3 THEN 'pending' ELSE 'error' END WHERE id = $1`,
+      [id, firstError, done]
+    );
+    return { ok: done, steps: r.steps, error: firstError };
+  } finally {
+    running.delete(id);
+  }
+}

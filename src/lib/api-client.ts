@@ -484,6 +484,8 @@ export const techsApi = {
   create: async (data: any) => unwrapData<any>(await apiPost<any>('/techs', data)),
   update: async (id: string, data: any) => unwrapData<any>(await apiPut<any>(`/techs/${id}`, data)),
   remove: async (id: string) => unwrapData<any>(await apiDelete<any>(`/techs/${id}`)),
+  registrations: async () => unwrapArray<any>(await apiGet<any>('/techs/registrations/list')),
+  retry: async (id: string) => unwrapData<any>(await apiPost<any>(`/techs/registrations/${id}/retry`, {})),
 };
 
 export const installApi = {

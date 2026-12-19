@@ -31,6 +31,7 @@ import { assistRouter, assistPublicRouter, assistGateway } from './routes/assist
 import { sweepAssist } from './lib/assist';
 import { installRouter, installPublicRouter } from './routes/install';
 import { techsRouter } from './routes/techs';
+import { techPublicRouter } from './routes/tech-public';
 import { runRouterBackups, runChangeWatch } from './lib/router-config';
 import { runUmBackups } from './lib/um-backup';
 import { ensureIspSchema } from './lib/ensure-isp-schema';
@@ -77,6 +78,7 @@ app.use('/api/public/whatsapp', whatsappPublicRouter);
 app.use('/api/public/assist', assistPublicRouter);
 // App del cliente: autoinstalación de antenas con el código del kit
 app.use('/api/public/kit', installPublicRouter);
+app.use('/api/public/tech', techPublicRouter); // app Omnisync Técnico (token propio)
 app.use('/api/public', ispPublicRouter); // resolución del token TR-069 por ISP
 
 

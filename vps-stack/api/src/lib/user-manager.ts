@@ -85,3 +85,75 @@ export function parseRanges(text: string): { ok: true; ranges: IpRange[]; text: 
   }
   return { ok: true, ranges, text: ranges.map((r) => r.text).join(', ') };
 }
+
+// ─── Crear usuarios PPPoE ──────────────────────────────────────────────
+const locks = new Map<string, Promise<unknown>>();
+/** Una creación a la vez por User Manager (para no repetir IP ni usuario). */
+export function withUmLock<T>(deviceId: string, fn: () => Promise<T>): Promise<T> {
+  const prev = locks.get(deviceId) || Promise.resolve();
+  const next = prev.catch(() => undefined).then(fn);
+  locks.set(deviceId, next.catch(() => undefined));
+  return next;
+}
+
+const strip = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+
+/** "José Pérez" → "jose.perez" (sin repetir uno existente: jose.perez2…). */
+export function makeUsername(first: string, last: string, taken: Set<string>): string {
+  const f = strip(first.split(/\s+/)[0] || '') || 'cliente';
+  const l = strip(last.split(/\s+/)[0] || '');
+  const base = (l ? `${f}.${l}` : f).slice(0, 28);
+  if (!taken.has(base)) return base;
+  for (let i = 2; i < 1000; i++) if (!taken.has(`${base}${i}`)) return `${base}${i}`;
+  return `${base}${Date.now() % 100000}`;
+}
+
+export function makePassword(len = 10): string {
+  const abc = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const b = require('crypto').randomBytes(len);
+  let out = '';
+  for (let i = 0; i < len; i++) out += abc[b[i] % abc.length];
+  return out;
+}
+
+/** Siguiente IP libre en los rangos (salta red, .1 y difusión). */
+export function nextFreeIp(ranges: IpRange[], used: Set<string>): string | null {
+  for (const r of ranges) {
+    const size = 2 ** (32 - r.prefix);
+    for (let i = 2; i < size - 1; i++) {
+      const ip = intToIp(r.net + i);
+      if (!used.has(ip)) return ip;
+    }
+  }
+  return null;
+}
+
+export interface UmState { usernames: Set<string>; ips: Set<string>; exists: (u: string) => boolean }
+
+export async function umState(deviceId: string): Promise<UmState> {
+  const run = runner(await getDeviceConfig(pool, deviceId));
+  const users = await run('/rest/tool/user-manager/user', 'GET', undefined, 90_000);
+  const usernames = new Set<string>(users.map((u: any) => v(u.username).toLowerCase()));
+  const ips = new Set<string>(users.map((u: any) => v(u['ip-address'])).filter((ip: string) => ip && ip !== '0.0.0.0'));
+  return { usernames, ips, exists: (u) => usernames.has(u.toLowerCase()) };
+}
+
+export async function umCreateUser(deviceId: string, o: { customer: string; username: string; password: string; ip: string; profile: string; comment?: string }) {
+  const run = runner(await getDeviceConfig(pool, deviceId));
+  const body: Record<string, unknown> = { customer: o.customer, username: o.username, password: o.password, 'ip-address': o.ip };
+  if (o.comment) body.comment = o.comment.slice(0, 120);
+  await run('/rest/tool/user-manager/user/add', 'POST', body, 30_000);
+  await umActivateProfile(deviceId, o.customer, o.username, o.profile);
+}
+
+export async function umActivateProfile(deviceId: string, customer: string, username: string, profile: string) {
+  const run = runner(await getDeviceConfig(pool, deviceId));
+  await run('/rest/tool/user-manager/user/create-and-activate-profile', 'POST', { numbers: username, customer, profile }, 30_000);
+}
+
+export async function umUserProfile(deviceId: string, username: string): Promise<{ exists: boolean; profile: string | null }> {
+  const run = runner(await getDeviceConfig(pool, deviceId));
+  const rows = await run('/rest/tool/user-manager/user', 'GET', undefined, 90_000);
+  const u = rows.find((x: any) => v(x.username).toLowerCase() === username.toLowerCase());
+  return { exists: !!u, profile: u ? v(u['actual-profile']) || null : null };
+}
