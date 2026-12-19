@@ -14,7 +14,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { AlertTriangle, CheckCircle2, Download, FileClock, GitCompare, History, Loader2, Save, Settings2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Database, Download, FileClock, GitCompare, History, Loader2, Save, Settings2 } from "lucide-react";
 
 const fmt = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" }) : "—";
@@ -198,6 +198,166 @@ function RouterDetail({ r, canEdit, isAdmin }: { r: any; canEdit: boolean; isAdm
   );
 }
 
+function UmDiffDialog({ routerId, backup, onClose }: { routerId: string; backup: any | null; onClose: () => void }) {
+  const { data, isLoading } = useQuery({
+    queryKey: ["um-diff", routerId, backup?.id],
+    queryFn: () => routerConfigApi.umDiff(routerId, backup.id),
+    enabled: !!backup,
+  });
+  const empty = data && !data.first && !data.added?.length && !data.removed?.length && !data.changed?.length;
+  return (
+    <Dialog open={!!backup} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-4xl max-h-[85vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>Cambios en el User Manager · {fmt(backup?.created_at)}</DialogTitle>
+          <DialogDescription>
+            {data?.previous_at ? `Comparado con el respaldo del ${fmt(data.previous_at)}. ` : ""}
+            Sin claves: solo customers, perfiles, limitaciones y usuarios con su perfil e IP.
+          </DialogDescription>
+        </DialogHeader>
+        {isLoading && <p className="text-sm text-muted-foreground">Cargando…</p>}
+        {data?.first && <p className="text-sm text-muted-foreground">Es el primer respaldo: no hay con qué comparar.</p>}
+        {empty && <p className="text-sm text-muted-foreground">Sin cambios.</p>}
+        {data && !data.first && (
+          <div className="space-y-1 font-mono text-[11px] leading-relaxed">
+            {data.removed?.map((l: string, i: number) => (
+              <div key={`r${i}`} className="whitespace-pre-wrap break-all rounded bg-destructive/10 px-1 text-destructive">− {l}</div>
+            ))}
+            {data.added?.map((l: string, i: number) => (
+              <div key={`a${i}`} className="whitespace-pre-wrap break-all rounded bg-emerald-500/10 px-1 text-emerald-700 dark:text-emerald-400">+ {l}</div>
+            ))}
+            {data.changed?.map((c: any, i: number) => (
+              <div key={`c${i}`} className="rounded bg-amber-500/10 px-1">
+                <div className="whitespace-pre-wrap break-all text-muted-foreground">antes: {c.before}</div>
+                <div className="whitespace-pre-wrap break-all text-amber-700 dark:text-amber-400">ahora: {c.after}</div>
+              </div>
+            ))}
+            {data.totals && (data.totals.added + data.totals.removed + data.totals.changed) > 1500 && (
+              <p className="text-muted-foreground">Se muestran los primeros 500 de cada tipo.</p>
+            )}
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function UserManagerCard({ canEdit, isAdmin }: { canEdit: boolean; isAdmin: boolean }) {
+  const qc = useQueryClient();
+  const [diffOf, setDiffOf] = useState<{ id: string; b: any } | null>(null);
+  const { data: rows = [], isLoading } = useQuery({
+    queryKey: ["um-overview"],
+    queryFn: () => routerConfigApi.umOverview(),
+    refetchInterval: 120_000,
+  });
+  const now = useMutation({
+    mutationFn: (id: string) => routerConfigApi.umBackupNow(id),
+    onSuccess: (d: any) => {
+      toast.success(`Respaldo del User Manager guardado: ${d?.users ?? 0} usuarios (+${d?.added ?? 0} / −${d?.removed ?? 0} / ${d?.changed ?? 0} cambiados)`);
+      qc.invalidateQueries({ queryKey: ["um-overview"] });
+    },
+    onError: (e: any) => toast.error(e?.message || "No se pudo respaldar el User Manager"),
+  });
+  const dl = useMutation({
+    mutationFn: (x: { id: string; bid: string; kind: "umb" | "txt" }) => routerConfigApi.umDownload(x.id, x.bid, x.kind),
+    onError: (e: any) => toast.error(e?.message || "No se pudo descargar"),
+  });
+  if (!isLoading && !rows.length) return null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-lg"><Database className="h-5 w-5 text-primary" /> User Manager</CardTitle>
+        <CardDescription>
+          El respaldo normal no trae la base del User Manager. Omnisync la guarda aparte cada día (usuarios, claves, IP fijas, perfiles y
+          limitaciones) y una lista sin claves para ver qué cambió. Para restaurar: sube el .umb al router y ejecuta{" "}
+          <code className="rounded bg-muted px-1">/tool user-manager database load name=ARCHIVO</code>. Si conectaste Dropbox en
+          Administración → Respaldos, cada .umb también se sube a la carpeta <code className="rounded bg-muted px-1">user-manager</code>.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        {isLoading && <p className="text-sm text-muted-foreground">Cargando…</p>}
+        {rows.map((r: any) => (
+          <div key={r.id} className="space-y-2 rounded-md border p-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <div className="font-medium">{r.name}</div>
+                <div className="text-xs text-muted-foreground">
+                  {r.last_error ? (
+                    <span className="text-amber-600 dark:text-amber-400">Último intento falló</span>
+                  ) : r.last_ok_at ? (
+                    <>Último respaldo {ago(r.last_ok_at)}</>
+                  ) : (
+                    "Pendiente del primer respaldo"
+                  )}
+                  {r.tenant_name ? ` · ${r.tenant_name}` : ""}
+                </div>
+              </div>
+              {canEdit && (
+                <Button size="sm" onClick={() => now.mutate(r.id)} disabled={now.isPending}>
+                  {now.isPending && now.variables === r.id ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />}
+                  Respaldar ahora
+                </Button>
+              )}
+            </div>
+            {r.last_error && (
+              <p className="flex gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
+                <AlertTriangle className="h-4 w-4 shrink-0" /> {r.last_error}
+              </p>
+            )}
+            {!!r.backups?.length && (
+              <div className="divide-y rounded-md border">
+                {r.backups.map((b: any, i: number) => (
+                  <div key={b.id} className="flex flex-wrap items-center justify-between gap-2 p-2 text-sm">
+                    <div className="space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-medium">{fmt(b.created_at)}</span>
+                        <Badge variant="outline" className="text-[11px]">{REASON[b.reason] || b.reason}</Badge>
+                        <span className="text-xs text-muted-foreground">
+                          {b.users} usuarios · {b.customers} customers · {b.profiles} perfiles · {Math.round((b.umb_size || 0) / 1024)} KB
+                        </span>
+                        {b.remote_path && <Badge variant="secondary" className="text-[11px]">en Dropbox</Badge>}
+                        {b.remote_error && <Badge variant="outline" className="border-amber-500/40 text-[11px] text-amber-600" title={b.remote_error}>no subió a Dropbox</Badge>}
+                      </div>
+                      {i < r.backups.length - 1 && (
+                        <div className="text-xs text-muted-foreground">
+                          <span className="text-emerald-600 dark:text-emerald-400">+{b.added}</span>{" "}
+                          <span className="text-destructive">−{b.removed}</span>{" "}
+                          <span className="text-amber-600 dark:text-amber-400">~{b.changed}</span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="flex gap-2">
+                      {i < r.backups.length - 1 && (
+                        <Button size="sm" variant="outline" onClick={() => setDiffOf({ id: r.id, b })}>
+                          <GitCompare className="mr-1.5 h-4 w-4" /> Ver cambios
+                        </Button>
+                      )}
+                      {isAdmin && (
+                        <>
+                          <Button size="sm" variant="outline" disabled={dl.isPending} title="Base completa, con claves: guárdala en un lugar seguro"
+                            onClick={() => dl.mutate({ id: r.id, bid: b.id, kind: "umb" })}>
+                            <Download className="mr-1.5 h-4 w-4" /> .umb
+                          </Button>
+                          <Button size="sm" variant="outline" disabled={dl.isPending} title="Lista sin claves"
+                            onClick={() => dl.mutate({ id: r.id, bid: b.id, kind: "txt" })}>
+                            <Download className="mr-1.5 h-4 w-4" /> Lista
+                          </Button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+      </CardContent>
+      <UmDiffDialog routerId={diffOf?.id || ""} backup={diffOf?.b || null} onClose={() => setDiffOf(null)} />
+    </Card>
+  );
+}
+
 function SettingsCard() {
   const qc = useQueryClient();
   const { data: s } = useQuery({ queryKey: ["rc-settings"], queryFn: () => routerConfigApi.settings() });
@@ -341,6 +501,8 @@ export default function RouterConfig() {
         </Card>
 
         {current && <RouterDetail key={current.id} r={current} canEdit={canEdit} isAdmin={admin} />}
+
+        <UserManagerCard canEdit={canEdit} isAdmin={admin} />
 
         {admin && <SettingsCard />}
       </div>

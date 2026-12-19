@@ -69,6 +69,52 @@ export function sshRun(ip: string, login: CpeLogin, command: string, timeoutMs =
   });
 }
 
+/** Baja un archivo por SFTP (RouterOS: usuario con política ftp+ssh). */
+export function sftpGet(ip: string, login: CpeLogin, remotePath: string, timeoutMs = 120_000, maxBytes = 200 * 1024 * 1024): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const conn = new Client();
+    let settled = false;
+    const finish = (error?: Error, data?: Buffer) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      conn.end();
+      error ? reject(error) : resolve(data!);
+    };
+    const timer = setTimeout(() => finish(new Error('La descarga por SFTP no terminó a tiempo')), timeoutMs);
+    conn
+      .on('ready', () => {
+        conn.sftp((error, sftp) => {
+          if (error) return finish(error);
+          const chunks: Buffer[] = [];
+          let size = 0;
+          const st = sftp.createReadStream(remotePath);
+          st.on('data', (c: Buffer) => {
+            size += c.length;
+            if (size > maxBytes) return finish(new Error('El archivo es demasiado grande'));
+            chunks.push(c);
+          });
+          st.on('end', () => finish(undefined, Buffer.concat(chunks)));
+          st.on('error', (e: Error) => finish(e));
+        });
+      })
+      .on('error', (error: any) => {
+        const auth = error?.level === 'client-authentication' || /authentication methods failed/i.test(error?.message || '');
+        finish(auth ? new SshAuthError('Usuario o clave incorrectos') : error);
+      })
+      .connect({
+        host: ip,
+        port: login.port || 22,
+        username: login.username,
+        password: login.password,
+        readyTimeout: 15_000,
+        keepaliveInterval: 5_000,
+        keepaliveCountMax: 3,
+        algorithms: ALGORITHMS,
+      });
+  });
+}
+
 /**
  * Prueba los logins en orden hasta que uno entra. Si la antena no responde
  * (no es error de clave) se corta enseguida: probar más claves no ayuda.

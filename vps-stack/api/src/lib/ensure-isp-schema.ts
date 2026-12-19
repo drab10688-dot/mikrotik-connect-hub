@@ -695,6 +695,37 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        last_unchanged BOOLEAN,
        dirty_since TIMESTAMPTZ
      )`,
+    // ─── Respaldos del User Manager v6 (lib/um-backup.ts) ───
+    `CREATE TABLE IF NOT EXISTS um_backups (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       mikrotik_id UUID NOT NULL REFERENCES mikrotik_devices(id) ON DELETE CASCADE,
+       tenant_id UUID,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       reason TEXT NOT NULL,
+       ros_version TEXT,
+       umb_gz BYTEA NOT NULL,
+       umb_size INTEGER NOT NULL,
+       inventory TEXT NOT NULL,
+       inv_hash TEXT NOT NULL,
+       users INTEGER NOT NULL DEFAULT 0,
+       customers INTEGER NOT NULL DEFAULT 0,
+       profiles INTEGER NOT NULL DEFAULT 0,
+       added INTEGER NOT NULL DEFAULT 0,
+       removed INTEGER NOT NULL DEFAULT 0,
+       changed INTEGER NOT NULL DEFAULT 0
+     )`,
+    `CREATE INDEX IF NOT EXISTS um_backups_dev ON um_backups (mikrotik_id, created_at DESC)`,
+    `ALTER TABLE um_backups ADD COLUMN IF NOT EXISTS remote_path TEXT`,
+    `ALTER TABLE um_backups ADD COLUMN IF NOT EXISTS remote_error TEXT`,
+    `CREATE TABLE IF NOT EXISTS um_backup_state (
+       mikrotik_id UUID PRIMARY KEY REFERENCES mikrotik_devices(id) ON DELETE CASCADE,
+       has_um BOOLEAN,
+       checked_at TIMESTAMPTZ,
+       last_try_at TIMESTAMPTZ,
+       last_ok_at TIMESTAMPTZ,
+       last_error TEXT,
+       alerted_day TEXT
+     )`,
     `CREATE TABLE IF NOT EXISTS router_changes (
        id BIGSERIAL PRIMARY KEY,
        mikrotik_id UUID NOT NULL REFERENCES mikrotik_devices(id) ON DELETE CASCADE,

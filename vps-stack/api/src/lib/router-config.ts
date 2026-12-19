@@ -139,7 +139,7 @@ function changedSections(d: { added: string[]; removed: string[] }): string[] {
 // ─── Lectura del export desde el router ────────────────────────────────
 const asArray = (d: unknown): any[] => (Array.isArray(d) ? d : d ? [d] : []);
 
-function runner(cfg: MikroTikConfig) {
+export function runner(cfg: MikroTikConfig) {
   return (path: string, method = 'GET', body?: Record<string, unknown>, timeout = 30_000): Promise<any[]> =>
     (isNativeApiPort(cfg.port)
       ? nativeApiCommand(cfg, path, method, body, 'plain', timeout)
@@ -272,7 +272,7 @@ export async function backupRouter(mikrotikId: string, reason: 'daily' | 'change
   }
 }
 
-function localHourAndDay(at = new Date()): { hour: number; day: string } {
+export function localHourAndDay(at = new Date()): { hour: number; day: string } {
   const parts = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23' })
     .formatToParts(at);
   const get = (t: string) => parts.find((p) => p.type === t)?.value || '';

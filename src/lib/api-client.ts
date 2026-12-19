@@ -515,21 +515,31 @@ export const routerConfigApi = {
   settings: async () => unwrapData<any>(await apiGet<any>('/router-config/settings/current')),
   saveSettings: async (data: any) => unwrapData<any>(await apiPut<any>('/router-config/settings/current', data)),
   /** Descarga el .rsc completo (lleva claves) con la sesión actual, sin poner el token en la URL. */
-  download: async (id: string, backupId: string) => {
-    const res = await fetch(`${getApiBaseUrl()}/router-config/${id}/backups/${backupId}/download`, {
+  download: async (id: string, backupId: string) => downloadWithSession(`/router-config/${id}/backups/${backupId}/download`, 'respaldo.rsc'),
+  umOverview: async () => unwrapArray<any>(await apiGet<any>('/router-config/um/overview')),
+  umDiff: async (id: string, backupId: string) => unwrapData<any>(await apiGet<any>(`/router-config/${id}/um/${backupId}/diff`)),
+  umBackupNow: async (id: string) => unwrapData<any>(await apiPost<any>(`/router-config/${id}/um/backup-now`, {})),
+  /** .umb = base completa con claves (para restaurar); txt = lista sin claves. */
+  umDownload: async (id: string, backupId: string, kind: 'umb' | 'txt') =>
+    downloadWithSession(`/router-config/${id}/um/${backupId}/download?kind=${kind}`, `usermanager.${kind}`),
+};
+
+async function downloadWithSession(path: string, fallbackName: string) {
+  {
+    const res = await fetch(`${getApiBaseUrl()}${path}`, {
       headers: { Authorization: `Bearer ${getToken() || ''}` },
     });
     if (!res.ok) {
       const j = await res.json().catch(() => ({}));
       throw new Error((j as any)?.error || 'No se pudo descargar el respaldo');
     }
-    const name = res.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || 'respaldo.rsc';
+    const name = res.headers.get('Content-Disposition')?.match(/filename="([^"]+)"/)?.[1] || fallbackName;
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement('a');
     a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
-  },
-};
+  }
+}
 
 // ─── WhatsApp por ISP (Evolution: QR, cola, panel y recomendaciones) ─
 // tenantId solo lo usa el super admin para elegir un ISP; el resto usa el suyo.

@@ -31,6 +31,7 @@ import { assistRouter, assistPublicRouter, assistGateway } from './routes/assist
 import { sweepAssist } from './lib/assist';
 import { installRouter, installPublicRouter } from './routes/install';
 import { runRouterBackups, runChangeWatch } from './lib/router-config';
+import { runUmBackups } from './lib/um-backup';
 import { ensureIspSchema } from './lib/ensure-isp-schema';
 import { authMiddleware, requireRole } from './middleware/auth';
 import { runSignalCollectCron, runSignalCleanupCron } from './cron/signal-collect';
@@ -180,6 +181,11 @@ cron.schedule('2-59/5 * * * *', () => {
 // Cron: respaldos de configuración (diario a la hora elegida y tras cambios)
 cron.schedule('7-59/15 * * * *', () => {
   runRouterBackups().catch((e) => console.error('[RESPALDO]', e.message));
+});
+
+// Cron: respaldo diario de la base del User Manager v6 (aparte del /export)
+cron.schedule('11-59/15 * * * *', () => {
+  runUmBackups().catch((e) => console.error('[USER MANAGER]', e.message));
 });
 
 // Cron: copias automáticas programadas desde Respaldos (revisa cada hora)
