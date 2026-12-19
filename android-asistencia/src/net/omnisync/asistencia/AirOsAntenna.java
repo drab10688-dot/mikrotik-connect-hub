@@ -136,9 +136,10 @@ final class AirOsAntenna implements Antenna {
             }
         }
         if (last != null && "sesion".equals(last.getMessage())) {
-            throw new Exception("La antena no aceptó el acceso de la app. Comunícate con tu proveedor.");
+            throw new Fail("antena-acceso", "Ubiquiti en " + host + " rechazó el usuario y la clave de Ajustes");
         }
-        throw new Exception("No encuentro la antena en " + host + ". Revisa que el cable de la antena esté en el puerto POE y el del router en LAN, y que estés en el WiFi del router.");
+        throw new Fail("antena-no-encontrada", "Sin respuesta de la página web de una Ubiquiti en " + host
+                + (last != null && last.getMessage() != null ? " (" + last.getMessage() + ")" : ""));
     }
 
     private JSONObject status() throws Exception {
@@ -182,26 +183,92 @@ final class AirOsAntenna implements Antenna {
         return new ArrayList<>(best.values());
     }
 
-    /** Cambia SSID y clave en system.cfg, lo sube y lo aplica (la antena reinicia el radio). */
-    @Override
-    public void setSector(String ssid, String key) throws Exception {
+    private String readCfg() throws Exception {
         String cfg;
         try { cfg = get("/cfg.cgi"); } catch (Exception e) { login(); cfg = get("/cfg.cgi"); }
-        if (!cfg.contains("wireless.1.ssid")) throw new Exception("No se pudo leer la configuración de la antena");
+        if (!cfg.contains("wireless.1.ssid")) throw new Fail("configurar", "No se pudo leer system.cfg de la Ubiquiti");
+        return cfg;
+    }
+
+    private static String value(String cfg, String key) {
+        for (String line : cfg.split("\n")) {
+            String l = line.replace("\r", "");
+            if (l.startsWith(key + "=")) return l.substring(key.length() + 1);
+        }
+        return null;
+    }
+
+    /** PPPoE activo en la plantilla (modo router con PPPoE). */
+    private static boolean pppoeOn(String cfg) {
+        return value(cfg, "ppp.1.name") != null
+                && !"disabled".equals(value(cfg, "ppp.status")) && !"disabled".equals(value(cfg, "ppp.1.status"));
+    }
+
+    /**
+     * Cambia sector y/o PPPoE en system.cfg, lo sube y lo aplica en un solo paso
+     * (la antena reinicia el radio una sola vez).
+     */
+    @Override
+    public void configure(String ssid, String key, String pppUser, String pppPass) throws Exception {
+        String cfg = readCfg();
+        boolean ppp = pppUser != null;
+        if (ppp && !pppoeOn(cfg)) throw new Fail("plantilla-sin-pppoe", "La Ubiquiti no tiene PPPoE activo (ppp.1.name) en su configuración");
+        boolean passDone = false;
         StringBuilder sb = new StringBuilder();
         for (String line : cfg.split("\n")) {
             String l = line.replace("\r", "");
-            if (l.startsWith("wireless.1.ssid=")) l = "wireless.1.ssid=" + ssid;
-            else if (l.startsWith("wireless.1.ap=")) l = "wireless.1.ap=";           // sin bloqueo a un AP viejo
-            else if (l.matches("wpasupplicant\\.profile\\.1\\.network\\.\\d+\\.ssid=.*")) l = l.substring(0, l.indexOf('=') + 1) + ssid;
-            else if (key != null && !key.isEmpty() && l.matches("wpasupplicant\\.profile\\.1\\.network\\.\\d+\\.psk=.*")) l = l.substring(0, l.indexOf('=') + 1) + key;
+            if (l.isEmpty()) continue;
+            if (ssid != null) {
+                if (l.startsWith("wireless.1.ssid=")) l = "wireless.1.ssid=" + ssid;
+                else if (l.startsWith("wireless.1.ap=")) l = "wireless.1.ap=";           // sin bloqueo a un AP viejo
+                else if (l.matches("wpasupplicant\\.profile\\.1\\.network\\.\\d+\\.ssid=.*")) l = l.substring(0, l.indexOf('=') + 1) + ssid;
+                else if (key != null && !key.isEmpty() && l.matches("wpasupplicant\\.profile\\.1\\.network\\.\\d+\\.psk=.*")) l = l.substring(0, l.indexOf('=') + 1) + key;
+            }
+            if (ppp) {
+                if (l.startsWith("ppp.1.name=")) l = "ppp.1.name=" + pppUser;
+                else if (l.startsWith("ppp.1.password=")) { l = "ppp.1.password=" + (pppPass == null ? "" : pppPass); passDone = true; }
+            }
             sb.append(l).append('\n');
         }
-        // Subir como "Upload configuration" de la página Sistema
+        if (ppp && !passDone) sb.append("ppp.1.password=").append(pppPass == null ? "" : pppPass).append('\n');
+        upload(sb.toString());
+    }
+
+    @Override
+    public Identity identity() throws Exception {
+        Identity id = new Identity();
+        String cfg = readCfg();
+        if (pppoeOn(cfg)) {
+            String u = value(cfg, "ppp.1.name");
+            if (u != null && !u.trim().isEmpty()) id.pppoeUser = u.trim();
+        }
+        // MACs de las interfaces (el PPPoE sale por el radio, ath0)
+        String st;
+        try { st = get("/status.cgi"); } catch (Exception e) { login(); st = get("/status.cgi"); }
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("\"hwaddr\"\\s*:\\s*\"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\"").matcher(st);
+        while (m.find()) {
+            String mac = m.group(1).toUpperCase(java.util.Locale.ROOT);
+            if (!mac.startsWith("00:00:00") && !id.macs.contains(mac)) id.macs.add(mac);
+        }
+        return id;
+    }
+
+    @Override
+    public String backup() throws Exception { return readCfg(); }
+
+    @Override
+    public void restore(String backup) throws Exception {
+        if (backup == null || !backup.contains("wireless.1.ssid")) return;
+        try { upload(backup); } catch (Exception e) { login(); upload(backup); }
+    }
+
+    /** Sube system.cfg como "Upload configuration" de la página Sistema y lo aplica. */
+    private void upload(String text) throws Exception {
         String bnd = "----omni" + System.currentTimeMillis();
         byte[] head = ("--" + bnd + "\r\nContent-Disposition: form-data; name=\"cfgfile\"; filename=\"system.cfg\"\r\n" +
                 "Content-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.UTF_8);
-        byte[] data = sb.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] data = text.getBytes(StandardCharsets.UTF_8);
         byte[] tail = ("\r\n--" + bnd + "\r\nContent-Disposition: form-data; name=\"cfgupload\"\r\n\r\nUpload\r\n--" + bnd + "--\r\n").getBytes(StandardCharsets.UTF_8);
         HttpURLConnection p = open("/system.cgi");
         p.setRequestMethod("POST");
@@ -210,7 +277,7 @@ final class AirOsAntenna implements Antenna {
         p.setFixedLengthStreamingMode(head.length + data.length + tail.length);
         OutputStream os = p.getOutputStream(); os.write(head); os.write(data); os.write(tail); os.close();
         int code = p.getResponseCode(); keep(p); p.disconnect();
-        if (code >= 400) throw new Exception("La antena no aceptó la configuración (" + code + ")");
+        if (code >= 400) throw new Fail("configurar", "La Ubiquiti no aceptó system.cfg (HTTP " + code + ")");
         // Aplicar (airOS guarda y reinicia los servicios)
         HttpURLConnection a = open("/apply.cgi");
         try { a.getResponseCode(); keep(a); } catch (Exception ignored) { } finally { a.disconnect(); }

@@ -788,6 +788,45 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        result JSONB
      )`,
     `CREATE INDEX IF NOT EXISTS install_kits_t ON install_kits (tenant_id, created_at DESC)`,
+    // Clave PPPoE del kit, cifrada (la app la escribe en la antena; nunca se muestra)
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS pppoe_pass_enc TEXT`,
+    // Códigos de 6 números para que un cliente con servicio alinee su antena
+    `CREATE TABLE IF NOT EXISTS install_align_codes (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       tenant_id UUID,
+       code TEXT NOT NULL,
+       client_name TEXT,
+       client_phone TEXT,
+       pppoe_user TEXT,
+       status TEXT NOT NULL DEFAULT 'open',
+       created_by UUID,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       expires_at TIMESTAMPTZ NOT NULL,
+       started_at TIMESTAMPTZ,
+       used_at TIMESTAMPTZ,
+       identity JSONB,
+       progress JSONB,
+       result JSONB
+     )`,
+    `CREATE INDEX IF NOT EXISTS install_align_codes_t ON install_align_codes (tenant_id, created_at DESC)`,
+    `CREATE INDEX IF NOT EXISTS install_align_codes_c ON install_align_codes (code) WHERE status = 'open'`,
+    // Códigos de referencia (R-XXXX) de las fallas que ve el cliente; el detalle solo en el panel
+    `CREATE TABLE IF NOT EXISTS install_refs (
+       ref TEXT PRIMARY KEY,
+       tenant_id UUID,
+       kind TEXT NOT NULL,
+       kit_id UUID,
+       align_id UUID,
+       code TEXT,
+       client_name TEXT,
+       pppoe_user TEXT,
+       step TEXT,
+       reason TEXT NOT NULL,
+       detail TEXT,
+       data JSONB,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS install_refs_t ON install_refs (tenant_id, created_at DESC)`,
     // Asistencia remota del router del cliente (lib/assist.ts): registro de cada sesión
     `CREATE TABLE IF NOT EXISTS assist_sessions (
        id UUID PRIMARY KEY,

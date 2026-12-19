@@ -13,7 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Package, Pencil, Plus, Printer, RotateCcw, Save, Trash2, Ban } from "lucide-react";
+import { Package, Pencil, Plus, Printer, RotateCcw, Save, Trash2, Ban, Clock, Copy, Crosshair, MessageCircle, Search } from "lucide-react";
 
 const fmt = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" }) : "—";
@@ -62,12 +62,12 @@ async function printKits(kits: any[], ispName: string) {
 }
 
 // ─── Kits ──────────────────────────────────────────────────────────────
-const EMPTY_KIT = { brand: "ubiquiti", model: "", mac: "", antenna_ip: "", pppoe_user: "", client_name: "", client_phone: "", notes: "" };
+const EMPTY_KIT = { brand: "ubiquiti", model: "", mac: "", antenna_ip: "", pppoe_user: "", pppoe_pass: "", client_name: "", client_phone: "", notes: "" };
 
 function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState<any>(EMPTY_KIT);
-  useEffect(() => { if (kit) setF({ ...EMPTY_KIT, ...Object.fromEntries(Object.entries(kit).map(([k, v]) => [k, v ?? ""])) }); }, [kit]);
+  useEffect(() => { if (kit) setF({ ...EMPTY_KIT, ...Object.fromEntries(Object.entries(kit).map(([k, v]) => [k, v ?? ""])), pppoe_pass: "" }); }, [kit]);
   const save = useMutation({
     mutationFn: () => (kit?.id ? installApi.updateKit(kit.id, f) : installApi.createKit(f)),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["install-kits"] }); toast.success("Kit guardado"); onClose(); },
@@ -89,10 +89,19 @@ function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
           <div className="space-y-1"><Label>Modelo</Label><Input value={f.model} onChange={set("model")} placeholder="LiteBeam M5 / LDF / SXTsq" /></div>
           <div className="space-y-1"><Label>MAC (opcional)</Label><Input value={f.mac} onChange={set("mac")} /></div>
           <div className="space-y-1"><Label>IP de la antena (opcional)</Label><Input value={f.antenna_ip} onChange={set("antenna_ip")} placeholder="la de Ajustes" /></div>
-          <div className="col-span-2 space-y-1">
+          <div className="space-y-1">
             <Label>Usuario PPPoE del cliente</Label>
-            <Input value={f.pppoe_user} onChange={set("pppoe_user")} placeholder="Vacío = kit en bodega, sin entregar" />
+            <Input value={f.pppoe_user} onChange={set("pppoe_user")} placeholder="Vacío = kit en bodega" />
           </div>
+          <div className="space-y-1">
+            <Label>Clave PPPoE</Label>
+            <Input type="password" autoComplete="new-password" value={f.pppoe_pass} onChange={set("pppoe_pass")}
+              placeholder={kit?.pppoe_pass_set ? "•••• (vacío = no cambiar)" : "Vacío = la app no la escribe"} />
+          </div>
+          <p className="col-span-2 text-xs text-muted-foreground">
+            Con clave, la app escribe el usuario y la clave PPPoE en la antena al instalar. Sin clave, solo espera a que ese usuario conecte.
+            El cliente nunca los ve. Para quitar la clave escribe <b>-</b>.
+          </p>
           <div className="space-y-1"><Label>Nombre del cliente</Label><Input value={f.client_name} onChange={set("client_name")} /></div>
           <div className="space-y-1"><Label>Teléfono</Label><Input value={f.client_phone} onChange={set("client_phone")} /></div>
           <div className="col-span-2 space-y-1"><Label>Notas</Label><Input value={f.notes} onChange={set("notes")} /></div>
@@ -145,6 +154,7 @@ function KitsTab({ ispName }: { ispName: string }) {
                     <Badge className={st.cls}>{st.label}</Badge>
                     <span className="text-muted-foreground">{k.brand === "mikrotik" ? "MikroTik" : "Ubiquiti"} {k.model || ""}</span>
                     {k.pppoe_user && <span>· {k.client_name || ""} <span className="text-muted-foreground">({k.pppoe_user})</span></span>}
+                    {k.pppoe_pass_set && k.status !== "done" && <Badge variant="outline">escribe PPPoE</Badge>}
                     {info && (info.sector || info.signal != null) && (
                       <span className="text-muted-foreground">· {info.sector || ""} {info.signal != null ? `${info.signal} dBm` : ""} {k.status !== "done" && info.step ? `· ${info.step}` : ""}</span>
                     )}
@@ -167,6 +177,220 @@ function KitsTab({ ispName }: { ispName: string }) {
         )}
       </CardContent>
       <KitDialog kit={edit} onClose={() => setEdit(null)} />
+    </Card>
+  );
+}
+
+// ─── Alinear (clientes que ya tienen servicio) ─────────────────────────
+const ALIGN_STATUS: Record<string, { label: string; cls: string }> = {
+  open: { label: "Vigente", cls: "bg-blue-600" },
+  used: { label: "Alineada", cls: "bg-green-600" },
+  expired: { label: "Vencido", cls: "bg-zinc-400" },
+  cancelled: { label: "Cancelado", cls: "bg-zinc-400" },
+};
+
+const waPhone = (p?: string | null) => {
+  const d = String(p || "").replace(/\D/g, "");
+  return d.length === 10 && d.startsWith("3") ? `57${d}` : d;
+};
+
+function alignMessage(a: any, hours: number) {
+  const app = `${window.location.origin}/descargas/cambio-clave-wifi.apk`;
+  const name = a.client_name ? ` ${String(a.client_name).trim().split(/\s+/)[0]}` : "";
+  return `Hola${name}, para alinear tu antena:\n` +
+    `1. Si no tienes la app, descárgala aquí: ${app}\n` +
+    `2. Ábrela y toca "Alinear mi antena".\n` +
+    `3. Escribe este código: ${a.code}\n\n` +
+    `El código sirve una sola vez y vence en ${hours} ${hours === 1 ? "hora" : "horas"}.`;
+}
+
+function AlignTab() {
+  const qc = useQueryClient();
+  const [f, setF] = useState<any>({ client_name: "", client_phone: "", pppoe_user: "", hours: "2" });
+  const [made, setMade] = useState<any | null>(null);
+  const { data: codes = [] } = useQuery({ queryKey: ["install-align"], queryFn: () => installApi.alignCodes(), refetchInterval: 15_000 });
+  const create = useMutation({
+    mutationFn: () => installApi.createAlign({ ...f, hours: Number(f.hours) }),
+    onSuccess: (r: any) => {
+      qc.invalidateQueries({ queryKey: ["install-align"] });
+      setMade({ ...f, ...r, hours: Number(f.hours) });
+      setF({ client_name: "", client_phone: "", pppoe_user: "", hours: f.hours });
+    },
+    onError: (e: any) => toast.error(e?.message || "No se pudo generar"),
+  });
+  const cancel = useMutation({ mutationFn: (id: string) => installApi.cancelAlign(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["install-align"] }) });
+  const extend = useMutation({
+    mutationFn: ({ id, hours }: { id: string; hours: number }) => installApi.extendAlign(id, hours),
+    onSuccess: (r: any) => { qc.invalidateQueries({ queryKey: ["install-align"] }); toast.success(`Ahora vence ${fmt(r?.expires_at)}`); },
+    onError: (e: any) => toast.error(e?.message || "No se pudo extender"),
+  });
+  const askExtend = (a: any) => {
+    const v = window.prompt(`¿Cuántas horas más para el código ${a.code}?`, "2");
+    const hours = Number(String(v ?? "").replace(",", "."));
+    if (v !== null && hours > 0) extend.mutate({ id: a.id, hours });
+  };
+  const del = useMutation({ mutationFn: (id: string) => installApi.deleteAlign(id), onSuccess: () => qc.invalidateQueries({ queryKey: ["install-align"] }) });
+  const set = (k: string) => (e: any) => setF({ ...f, [k]: e?.target ? e.target.value : e });
+  const msg = made ? alignMessage(made, made.hours) : "";
+
+  return (
+    <div className="space-y-4">
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Código para alinear</CardTitle>
+          <CardDescription>
+            Para un cliente que ya tiene servicio y necesita apuntar su antena. Sin código la app no entra a la antena.
+            La app lee de la antena su usuario PPPoE y su MAC: no cambia su configuración.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="grid gap-3 sm:grid-cols-2">
+          <div className="space-y-1"><Label>Nombre del cliente</Label><Input value={f.client_name} onChange={set("client_name")} /></div>
+          <div className="space-y-1"><Label>WhatsApp del cliente (opcional)</Label><Input value={f.client_phone} onChange={set("client_phone")} placeholder="3001234567" /></div>
+          <div className="space-y-1">
+            <Label>Usuario PPPoE (opcional)</Label>
+            <Input value={f.pppoe_user} onChange={set("pppoe_user")} placeholder="Si lo pones, solo sirve en su antena" />
+          </div>
+          <div className="space-y-1">
+            <Label>Vence en</Label>
+            <Select value={f.hours} onValueChange={set("hours")}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="1">1 hora</SelectItem><SelectItem value="2">2 horas</SelectItem>
+                <SelectItem value="6">6 horas</SelectItem><SelectItem value="24">24 horas</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="sm:col-span-2">
+            <Button onClick={() => create.mutate()} disabled={create.isPending}><Crosshair className="mr-2 h-4 w-4" /> Generar código</Button>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader><CardTitle className="text-base">Códigos recientes</CardTitle></CardHeader>
+        <CardContent className="p-0">
+          {codes.length === 0 ? <p className="p-4 text-sm text-muted-foreground">Todavía no hay códigos.</p> : (
+            <div className="divide-y">
+              {codes.map((a: any) => {
+                const st = ALIGN_STATUS[a.status] || { label: a.status, cls: "" };
+                const r = a.result, id = a.identity, p = a.progress;
+                return (
+                  <div key={a.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-bold">{a.code}</span>
+                      <Badge className={st.cls}>{st.label}</Badge>
+                      {a.client_name && <span>{a.client_name}</span>}
+                      {(id?.pppoe_user || a.pppoe_user) && <span className="text-muted-foreground">({id?.pppoe_user || a.pppoe_user})</span>}
+                      {r ? (
+                        <span className="text-muted-foreground">· {r.sector || r.ssid || ""} {r.signal_before != null ? `${r.signal_before} → ` : ""}{r.signal ?? "—"} dBm · {fmt(a.used_at)}</span>
+                      ) : a.status === "open" ? (
+                        <span className="text-muted-foreground">· {p?.step ? `${p.step}${p.signal != null ? ` ${p.signal} dBm` : ""} · ` : ""}vence {fmt(a.expires_at)}</span>
+                      ) : a.status === "expired" ? (
+                        <span className="text-muted-foreground">· venció {fmt(a.expires_at)}</span>
+                      ) : null}
+                    </div>
+                    <div className="flex gap-1">
+                      {(a.status === "open" || a.status === "expired") && (
+                        <Button size="icon" variant="ghost" title="Extender el tiempo" onClick={() => askExtend(a)}><Clock className="h-4 w-4" /></Button>
+                      )}
+                      {a.status === "open" && (
+                        <>
+                          <Button size="icon" variant="ghost" title="Copiar mensaje" onClick={() => {
+                            const h = Math.max(1, Math.round((new Date(a.expires_at).getTime() - Date.now()) / 3_600_000));
+                            navigator.clipboard.writeText(alignMessage(a, h)).then(() => toast.success("Mensaje copiado"));
+                          }}><Copy className="h-4 w-4" /></Button>
+                          <Button size="icon" variant="ghost" title="Cancelar" onClick={() => cancel.mutate(a.id)}><Ban className="h-4 w-4" /></Button>
+                        </>
+                      )}
+                      <Button size="icon" variant="ghost" title="Borrar" onClick={() => confirm(`¿Borrar el código ${a.code}?`) && del.mutate(a.id)}><Trash2 className="h-4 w-4" /></Button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Dialog open={!!made} onOpenChange={(o) => !o && setMade(null)}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Código para alinear</DialogTitle></DialogHeader>
+          <div className="text-center font-mono text-5xl font-bold tracking-[0.3em]">{made?.code}</div>
+          <pre className="whitespace-pre-wrap rounded-md bg-muted p-3 text-xs">{msg}</pre>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => navigator.clipboard.writeText(msg).then(() => toast.success("Mensaje copiado"))}>
+              <Copy className="mr-2 h-4 w-4" /> Copiar mensaje
+            </Button>
+            {waPhone(made?.client_phone) && (
+              <Button onClick={() => window.open(`https://wa.me/${waPhone(made?.client_phone)}?text=${encodeURIComponent(msg)}`, "_blank")}>
+                <MessageCircle className="mr-2 h-4 w-4" /> Enviar por WhatsApp
+              </Button>
+            )}
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+// ─── Referencias (R-XXXX) ──────────────────────────────────────────────
+const REASON_LABEL: Record<string, string> = {
+  "antena-no-encontrada": "No encontró la antena",
+  "antena-acceso": "La antena no aceptó el acceso",
+  "escaneo": "No pudo escanear",
+  "sin-torre": "No ve ningún sector",
+  "configurar": "No pudo configurar la antena",
+  "plantilla-sin-pppoe": "Antena sin PPPoE en la plantilla",
+  "senal-baja": "Señal baja",
+  "pppoe-no-conecta": "PPPoE no conecta",
+  "antena-ajena": "Antena de otro cliente",
+  "ayuda": "Pidió ayuda",
+};
+
+function RefsTab() {
+  const [q, setQ] = useState("");
+  const [search, setSearch] = useState("");
+  const { data: refs = [], isFetching } = useQuery({ queryKey: ["install-refs", search], queryFn: () => installApi.refs(search), refetchInterval: search ? false : 30_000 });
+  return (
+    <Card>
+      <CardHeader className="space-y-3">
+        <div>
+          <CardTitle className="text-base">Referencias</CardTitle>
+          <CardDescription>Cuando algo falla, la app le muestra al cliente un código como R-7K4P. Búscalo aquí para ver qué pasó.</CardDescription>
+        </div>
+        <form className="flex max-w-sm gap-2" onSubmit={(e) => { e.preventDefault(); setSearch(q.trim()); }}>
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="R-7K4P" className="font-mono uppercase" />
+          <Button type="submit" variant="outline"><Search className="h-4 w-4" /></Button>
+          {search && <Button type="button" variant="ghost" onClick={() => { setQ(""); setSearch(""); }}>Ver todas</Button>}
+        </form>
+      </CardHeader>
+      <CardContent className="p-0">
+        {refs.length === 0 ? (
+          <p className="p-4 text-sm text-muted-foreground">{isFetching ? "Buscando…" : search ? "No encontré esa referencia." : "Todavía no hay referencias."}</p>
+        ) : (
+          <div className="divide-y">
+            {refs.map((r: any) => (
+              <div key={r.ref} className="space-y-1 p-3 text-sm">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-mono font-bold">{r.ref}</span>
+                  <Badge variant="secondary">{r.kind === "kit" ? `Kit ${r.code}` : `Alinear ${r.code}`}</Badge>
+                  <Badge className="bg-amber-600">{REASON_LABEL[r.reason] || r.reason}</Badge>
+                  {r.client_name && <span>{r.client_name}</span>}
+                  {r.pppoe_user && <span className="text-muted-foreground">({r.pppoe_user})</span>}
+                  <span className="text-muted-foreground">· {fmt(r.created_at)}</span>
+                </div>
+                {r.detail && <p className="text-muted-foreground">{r.detail}</p>}
+                {r.data && (r.data.sector || r.data.signal != null || r.data.macs?.length || r.data.pppoe_read) && (
+                  <p className="text-xs text-muted-foreground">
+                    {r.step ? `Paso: ${r.step} · ` : ""}{r.data.sector ? `Sector: ${r.data.sector} · ` : ""}{r.data.signal != null ? `Señal: ${r.data.signal} dBm · ` : ""}
+                    {r.data.pppoe_read ? `PPPoE en la antena: ${r.data.pppoe_read} · ` : ""}{r.data.macs?.length ? `MAC: ${r.data.macs.join(", ")}` : ""}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
     </Card>
   );
 }
@@ -318,8 +542,13 @@ export default function InstallKits() {
           </p>
         </header>
         <Tabs defaultValue="kits">
-          <TabsList><TabsTrigger value="kits">Kits</TabsTrigger><TabsTrigger value="sectors">Sectores</TabsTrigger><TabsTrigger value="settings">Ajustes</TabsTrigger></TabsList>
+          <TabsList className="flex-wrap">
+            <TabsTrigger value="kits">Kits</TabsTrigger><TabsTrigger value="align">Alinear</TabsTrigger>
+            <TabsTrigger value="refs">Referencias</TabsTrigger><TabsTrigger value="sectors">Sectores</TabsTrigger><TabsTrigger value="settings">Ajustes</TabsTrigger>
+          </TabsList>
           <TabsContent value="kits"><KitsTab ispName={tenant || "Tu proveedor de internet"} /></TabsContent>
+          <TabsContent value="align"><AlignTab /></TabsContent>
+          <TabsContent value="refs"><RefsTab /></TabsContent>
           <TabsContent value="sectors"><SectorsTab /></TabsContent>
           <TabsContent value="settings"><SettingsTab /></TabsContent>
         </Tabs>

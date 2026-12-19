@@ -45,7 +45,15 @@ import java.util.Locale;
 /**
  * Instalación guiada de la antena por el cliente:
  * código del kit → montaje → conectar al WiFi del router → escaneo y mejor
- * sector → apuntar con señal en vivo y pitido → verificación del PPPoE.
+ * sector (y PPPoE del kit) → apuntar con señal en vivo y pitido → verificación del PPPoE.
+ *
+ * Modo alinear (cliente que ya tiene servicio): código de 6 números → WiFi de
+ * la casa → la app lee de la antena su usuario PPPoE y MAC (sin cambiar nada)
+ * → apuntar → verificación.
+ *
+ * Nunca se muestran al cliente usuario/clave PPPoE, MAC, IP ni clave de la
+ * antena: si algo falla ve un texto simple y un código de referencia (R-XXXX)
+ * que el ISP busca en el panel.
  */
 public class InstallActivity extends Activity implements SensorEventListener, LocationListener {
     private static final int BLUE = Color.parseColor("#1f6f8b");
@@ -58,6 +66,19 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     private Antenna antenna;
     private Antenna.Seen chosen;
     private JSONObject chosenSector;
+
+    // Modo alinear y datos leídos de la antena (solo viajan al servidor, nunca a la pantalla)
+    private boolean alignMode;
+    private String step = "inicio";
+    private String brandRead;
+    private String readUser;
+    private final List<String> antennaMacs = new ArrayList<>();
+    private Integer signalBefore;
+    private String backupCfg;        // configuración anterior, para devolverla si el PPPoE nuevo no conecta
+    private boolean pppWritten;
+    private Button supportBtn;
+    private JSONObject identifyBody;  // lo leído de la antena, por si no hubo internet al leerlo
+    private volatile boolean identified;
 
     // Ubicación y brújula
     private SensorManager sensors;
@@ -115,8 +136,9 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         radar = null;
         box.removeAllViews();
         if (step > 0) {
-            box.addView(new Draw.Steps(this, 5, step));
-            text("Paso " + step + " de 5", 13, false, Color.GRAY);
+            int total = alignMode ? 3 : 5;
+            box.addView(new Draw.Steps(this, total, step));
+            text("Paso " + step + " de " + total, 13, false, Color.GRAY);
         }
         text(title, 22, true, Color.parseColor("#112233"));
     }
@@ -165,7 +187,11 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
 
     private void bg(Runnable r) { new Thread(r).start(); }
 
+    /** Ruta de la API: kit (8 letras) o código de alinear (6 números). */
+    private String apiBase() { return alignMode ? "/align/" + code : "/" + code; }
+
     private void progress(String step) {
+        this.step = step;
         if (code == null) return;
         final JSONObject b = new JSONObject();
         try {
@@ -174,7 +200,71 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
             if (liveSignal != null) b.put("signal", liveSignal);
             if (here != null) { b.put("lat", here.getLatitude()); b.put("lng", here.getLongitude()); }
         } catch (Exception ignored) { }
-        bg(() -> { try { Net.kit("POST", "/" + code + "/progress", b); } catch (Exception ignored) { } });
+        bg(() -> { try { Net.kit("POST", apiBase() + "/progress", b); } catch (Exception ignored) { } });
+    }
+
+    // ── Fallas con código de referencia ──
+    interface GotRef { void ref(String ref); }
+
+    /** Envía la falla (con el detalle técnico) y devuelve el código R-XXXX, o null sin internet. */
+    private void report(final String reason, final String detail, final GotRef then) {
+        final JSONObject b = new JSONObject();
+        try {
+            b.put("reason", reason);
+            if (detail != null) b.put("detail", detail);
+            b.put("step", step);
+            if (chosenSector != null) b.put("sector", chosenSector.optString("name"));
+            if (liveSignal != null) b.put("signal", liveSignal);
+            if (brandRead != null) b.put("brand", brandRead);
+            if (readUser != null) b.put("pppoe_user", readUser);
+            if (!antennaMacs.isEmpty()) b.put("macs", new JSONArray(antennaMacs));
+            b.put("device", Build.MANUFACTURER + " " + Build.MODEL);
+        } catch (Exception ignored) { }
+        bg(() -> {
+            String ref = null;
+            try { ref = Net.kit("POST", apiBase() + "/report", b).optString("ref", null); } catch (Exception ignored) { }
+            final String r = ref;
+            ui.post(() -> then.ref(r));
+        });
+    }
+
+    /** Texto simple para el cliente según el motivo. */
+    private static String friendly(String reason) {
+        switch (reason) {
+            case "antena-no-encontrada":
+                return "No encontramos la antena. Revisa que el cable de la antena esté en el puerto POE del adaptador, "
+                        + "que el cable del adaptador vaya al router y que tu celular esté en el WiFi del router.";
+            case "antena-acceso": return "No pudimos entrar a tu antena.";
+            case "escaneo": return "No pudimos buscar la torre.";
+            case "configurar":
+            case "plantilla-sin-pppoe": return "No pudimos configurar tu antena.";
+            case "pppoe-no-conecta": return "Tu antena tiene señal pero el servicio todavía no conecta.";
+            case "antena-ajena": return "Esta antena no corresponde a tu código.";
+            default: return "Algo no salió bien.";
+        }
+    }
+
+    private static String reasonOf(Exception e) { return e instanceof Antenna.Fail ? ((Antenna.Fail) e).reason : "configurar"; }
+
+    /** Muestra la falla al cliente: texto simple + código para soporte + botón de WhatsApp. */
+    private void fail(final TextView where, final String reason, final String detail) {
+        final String text = friendly(reason);
+        error(where, text);
+        report(reason, detail, ref -> {
+            if (where.getParent() != box) return;   // ya cambió de pantalla
+            if (ref != null) error(where, text + "\n\nEnvía este código a soporte: " + ref);
+            supportButton(ref);
+        });
+    }
+
+    private void supportButton(final String ref) {
+        final String phone = kit != null ? kit.optString("support_phone", "").replaceAll("[^0-9]", "") : "";
+        if (phone.isEmpty()) return;
+        if (supportBtn != null && supportBtn.getParent() == box) box.removeView(supportBtn);
+        supportBtn = button("Escribir a soporte por WhatsApp", false, v -> {
+            String t = "Hola, necesito ayuda con mi antena. Código: " + (ref != null ? ref : (alignMode ? "alinear " : "kit ") + code);
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + phone + "?text=" + Uri.encode(t))));
+        });
     }
 
     @Override
@@ -197,13 +287,136 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         locations = (LocationManager) getSystemService(LOCATION_SERVICE);
 
         Uri data = getIntent() != null ? getIntent().getData() : null;
+        alignMode = getIntent() != null && getIntent().getBooleanExtra("align", false);
         String fromLink = null;
         if (data != null) {
             List<String> seg = data.getPathSegments();
-            fromLink = "kit".equals(data.getHost()) && !seg.isEmpty() ? seg.get(0) : (seg.size() >= 2 ? seg.get(1) : null);
+            if ("alinear".equals(data.getHost())) alignMode = true;
+            fromLink = ("kit".equals(data.getHost()) || "alinear".equals(data.getHost())) && !seg.isEmpty() ? seg.get(0)
+                    : (seg.size() >= 2 ? seg.get(1) : null);
+        }
+        if (alignMode) {
+            if (fromLink != null) { code = fromLink.replaceAll("[^0-9]", ""); loadAlign(); }
+            else askAlignCode(null);
+            return;
         }
         if (fromLink != null) { code = fromLink.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", ""); loadKit(); }
         else askCode(null);
+    }
+
+    // ── Alinear: código de 6 números ──
+    private void askAlignCode(String err) {
+        screen(1, "Alinea tu antena");
+        para("Escribe el código de 6 números que te envió tu proveedor de internet.");
+        final EditText in = new EditText(this);
+        in.setInputType(InputType.TYPE_CLASS_NUMBER);
+        in.setFilters(new InputFilter[]{new InputFilter.LengthFilter(6)});
+        in.setGravity(Gravity.CENTER); in.setTextSize(32); in.setLetterSpacing(0.3f);
+        in.setTypeface(Typeface.MONOSPACE, Typeface.BOLD); in.setHint("123456");
+        if (code != null) in.setText(code);
+        box.addView(in);
+        final TextView msg = text("", 15, false, Color.DKGRAY);
+        if (err != null) error(msg, err);
+        para("Necesitas internet (datos móviles) para revisar el código.");
+        button("Continuar", true, v -> {
+            code = in.getText().toString().replaceAll("[^0-9]", "");
+            if (code.length() != 6) { error(msg, "El código tiene 6 números."); return; }
+            loadAlign();
+        });
+    }
+
+    private void loadAlign() {
+        screen(1, "Revisando tu código…");
+        bg(() -> {
+            try {
+                JSONObject d = Net.kit("GET", "/align/" + code, null);
+                ui.post(() -> { kit = d; alignWifi(); });
+            } catch (Exception e) {
+                final String m = e instanceof Net.ApiError ? e.getMessage() : "No hay internet. Activa tus datos móviles y vuelve a intentar.";
+                ui.post(() -> askAlignCode(m));
+            }
+        });
+    }
+
+    private void alignWifi() {
+        screen(2, kit.optString("client", "").isEmpty() ? "Conéctate al WiFi de tu casa" : "Hola, " + kit.optString("client"));
+        para("Vamos a revisar tu antena y ayudarte a apuntarla. No cambiamos nada de su configuración.");
+        add(new Draw.Wifi(this));
+        para("Conecta el celular al WiFi de tu casa (el de tu router). Si dice \"Esta red no tiene internet\", elige \"Mantener conexión\".");
+        final TextView msg = text("", 15, false, Color.DKGRAY);
+        button("Ya estoy en el WiFi de mi casa", true, v -> alignConnect(msg));
+        progress("wifi");
+    }
+
+    /** Prueba Ubiquiti y luego MikroTik con los datos de Ajustes; lee usuario PPPoE, MAC y señal. */
+    private void alignConnect(final TextView msg) {
+        msg.setTextColor(Color.DKGRAY);
+        if (Net.gateway(this) == null) { error(msg, "Tu celular no está en un WiFi. Conéctate al WiFi de tu casa."); return; }
+        msg.setText("Buscando tu antena… (puede tardar hasta 1 minuto)");
+        final JSONArray list = kit.optJSONArray("antennas");
+        bg(() -> {
+            Network wifi = Net.wifiNetwork(this);
+            Antenna ant = null;
+            Exception last = null;
+            StringBuilder tried = new StringBuilder();
+            for (int i = 0; list != null && i < list.length() && ant == null; i++) {
+                JSONObject a = list.optJSONObject(i);
+                if (a == null) continue;
+                boolean mk = "mikrotik".equals(a.optString("brand"));
+                Antenna c = mk
+                        ? new MikroAntenna(wifi, a.optString("ip"), a.optInt("api_port", 8728), a.optString("user"), a.optString("pass"))
+                        : new AirOsAntenna(wifi, a.optString("ip"), a.optString("user"), a.optString("pass"));
+                try {
+                    c.login();
+                    ant = c;
+                    brandRead = mk ? "mikrotik" : "ubiquiti";
+                } catch (Exception e) {
+                    // Si una marca dijo "clave incorrecta", ese es el motivo más útil
+                    if (last == null || reasonOf(e).equals("antena-acceso")) last = e;
+                    tried.append(e.getMessage()).append(". ");
+                }
+            }
+            if (ant == null) {
+                final String reason = last != null ? reasonOf(last) : "antena-no-encontrada";
+                final String detail = tried.length() > 0 ? tried.toString() : "No hay datos de antena en Ajustes";
+                ui.post(() -> fail(msg, reason, detail));
+                return;
+            }
+            antenna = ant;
+            try {
+                Antenna.Identity id = ant.identity();
+                readUser = id.pppoeUser;
+                antennaMacs.clear();
+                antennaMacs.addAll(id.macs);
+            } catch (Exception ignored) { }
+            try {
+                Antenna.Link l = ant.link();
+                if (l.connected) { signalBefore = l.signal; liveSignal = l.signal; chosenSector = sectorBySsid(l.ssid); }
+            } catch (Exception ignored) { }
+            JSONObject b = new JSONObject();
+            try {
+                b.put("brand", brandRead);
+                if (readUser != null) b.put("pppoe_user", readUser);
+                b.put("macs", new JSONArray(antennaMacs));
+                if (signalBefore != null) b.put("signal", signalBefore);
+                if (chosenSector != null) b.put("sector", chosenSector.optString("name"));
+            } catch (Exception ignored) { }
+            identifyBody = b;
+            try {
+                Net.kit("POST", "/align/" + code + "/identify", b);
+                identified = true;
+                ui.post(this::aimScreen);
+            } catch (Net.ApiError e) {
+                final String ref = e.body != null ? e.body.optString("ref", null) : null;
+                ui.post(() -> {
+                    if (ref != null) { error(msg, friendly("antena-ajena") + "\n\nEnvía este código a soporte: " + ref); supportButton(ref); }
+                    else error(msg, e.getMessage());
+                });
+            } catch (Exception e) {
+                // Sin internet en este momento: se puede apuntar igual y se comprueba al final
+                ui.post(this::aimScreen);
+            }
+        });
     }
 
     @Override
@@ -422,12 +635,46 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
                         : new MikroAntenna(wifi, a.optString("ip"), a.optInt("api_port", 8728), a.optString("user"), a.optString("pass"));
                 ant.login();
                 antenna = ant;
+                brandRead = ubnt() ? "ubiquiti" : "mikrotik";
+                prepareRollback();
                 ui.post(this::scanScreen);
             } catch (Exception e) {
-                final String m = e.getMessage();
-                ui.post(() -> error(msg, m));
+                final String reason = reasonOf(e), detail = e.getMessage();
+                ui.post(() -> fail(msg, reason, detail));
             }
         });
+    }
+
+    /** Usuario y clave PPPoE que el kit pide escribir en la antena (null = no tocar el PPPoE). */
+    private JSONObject kitPppoe() {
+        JSONObject p = kit != null ? kit.optJSONObject("pppoe") : null;
+        return p != null && !p.optString("user", "").isEmpty() ? p : null;
+    }
+
+    /**
+     * Si la antena ya funcionaba con otro usuario PPPoE (y enlazada a un sector),
+     * se guarda su configuración para devolverla si el usuario nuevo no conecta.
+     */
+    private void prepareRollback() {
+        try {
+            Antenna.Identity id = antenna.identity();
+            readUser = id.pppoeUser;
+            antennaMacs.clear();
+            antennaMacs.addAll(id.macs);
+        } catch (Exception ignored) { }
+        JSONObject p = kitPppoe();
+        if (p == null || readUser == null || readUser.equalsIgnoreCase(p.optString("user"))) return;
+        try {
+            if (antenna.link().connected) backupCfg = antenna.backup();
+        } catch (Exception ignored) { }
+    }
+
+    /** Escribe el PPPoE del kit (y el sector si se da). Lanza la falla si no puede. */
+    private void writeConfig(String ssid, String key) throws Exception {
+        JSONObject p = pppWritten ? null : kitPppoe();
+        if (ssid == null && p == null) return;
+        antenna.configure(ssid, key, p != null ? p.optString("user") : null, p != null ? p.optString("pass") : null);
+        if (p != null) pppWritten = true;
     }
 
     // ── 4. Escaneo y mejor sector ──
@@ -444,6 +691,14 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
                 JSONObject already = l.connected ? sectorBySsid(l.ssid) : null;
                 if (already != null && l.signal != null && l.signal >= OK) {
                     chosenSector = already;
+                    ui.post(() -> msg.setText("Guardando tu servicio en la antena…"));
+                    try {
+                        writeConfig(null, null);   // solo el PPPoE del kit, si tiene
+                    } catch (Exception e) {
+                        final String reason = reasonOf(e), detail = e.getMessage();
+                        ui.post(() -> { fail(msg, reason, detail); button("Intentar de nuevo", true, v -> scanScreen()); });
+                        return;
+                    }
                     ui.post(this::aimScreen);
                     return;
                 }
@@ -453,8 +708,8 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
                 Collections.sort(ours, (x, y) -> y.signal - x.signal);
                 ui.post(() -> showSectors(ours));
             } catch (Exception e) {
-                final String m = e.getMessage();
-                ui.post(() -> { error(msg, "No se pudo escanear: " + m); button("Intentar de nuevo", true, v -> scanScreen()); });
+                final String detail = e.getMessage();
+                ui.post(() -> { fail(msg, "escaneo", detail); button("Intentar de nuevo", true, v -> scanScreen()); });
             }
         });
     }
@@ -475,8 +730,8 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
             para("La antena no ve ninguna torre de " + ispName() + ". Gírala despacio hacia la flecha del paso anterior, "
                     + "súbela un poco más si puedes, y busca de nuevo.");
             button("Buscar de nuevo", true, v -> scanScreen());
-            helpButton("No encuentro la torre");
             progress("sin-torre");
+            helpButton("sin-torre", "Escaneo sin sectores propios");
             return;
         }
         chosen = ours.get(0);
@@ -499,18 +754,18 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         progress("configurando");
         bg(() -> {
             try {
-                antenna.setSector(ssid, key);
+                writeConfig(ssid, key);   // sector y, si el kit trae clave, el PPPoE en el mismo paso
                 ui.post(this::aimScreen);
             } catch (Exception e) {
-                final String m = e.getMessage();
-                ui.post(() -> error(msg, "No se pudo configurar: " + m));
+                final String reason = reasonOf(e), detail = e.getMessage();
+                ui.post(() -> fail(msg, reason, detail));
             }
         });
     }
 
     // ── 5. Apuntar ──
     private void aimScreen() {
-        screen(5, "Apunta la antena");
+        screen(alignMode ? 3 : 5, "Apunta la antena");
         gauge = new Draw.Gauge(this);
         add(gauge);
         signalHint = text("Conectando con la torre…", 16, true, Color.DKGRAY);
@@ -519,9 +774,9 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         finishBtn = button("Terminé de apuntar", true, v -> verify());
         finishBtn.setEnabled(false);
         finishBtn.setAlpha(0.4f);
-        helpButton("No logro buena señal");
-        startAiming();
         progress("apuntando");
+        helpButton("senal-baja", "El cliente no logra buena señal al apuntar");
+        startAiming();
     }
 
     private void startAiming() {
@@ -598,6 +853,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         add(new Draw.Scan(this));
         para("Ya casi. Estamos esperando que tu servicio conecte (hasta 3 minutos).");
         final TextView msg = text("", 15, false, Color.DKGRAY);
+        progress("comprobando");
         bg(() -> {
             JSONObject b = new JSONObject();
             try {
@@ -605,42 +861,81 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
                 if (sig != null) b.put("signal", sig);
                 if (ccq != null) b.put("ccq", ccq);
                 if (here != null) { b.put("lat", here.getLatitude()); b.put("lng", here.getLongitude()); }
+                if (!antennaMacs.isEmpty()) b.put("macs", new JSONArray(antennaMacs));
                 b.put("device", Build.MANUFACTURER + " " + Build.MODEL);
             } catch (Exception ignored) { }
             for (int i = 0; i < 18; i++) {
                 try {
-                    JSONObject r = Net.kit("POST", "/" + code + "/finish", b);
-                    if (r.optBoolean("online")) { ui.post(() -> doneScreen(false)); return; }
+                    // Alinear sin internet al leer la antena: se manda ahora lo que se leyó
+                    if (alignMode && !identified && identifyBody != null) {
+                        Net.kit("POST", "/align/" + code + "/identify", identifyBody);
+                        identified = true;
+                    }
+                    final JSONObject r = Net.kit("POST", apiBase() + "/finish", b);
+                    if (r.optBoolean("online")) { ui.post(() -> doneScreen(false, r)); return; }
+                } catch (Net.ApiError e) {
+                    if (e.code == 403 && e.body != null && e.body.has("ref")) {
+                        final String ref = e.body.optString("ref");
+                        ui.post(() -> { error(msg, friendly("antena-ajena") + "\n\nEnvía este código a soporte: " + ref); supportButton(ref); });
+                        return;
+                    }
                 } catch (Exception ignored) { }
                 try { Thread.sleep(10000); } catch (InterruptedException ignored) { }
             }
+            // No conectó: si la antena ya funcionaba con otro usuario, se deja como estaba
+            String undo = "";
+            if (backupCfg != null) {
+                try {
+                    antenna.restore(backupCfg);
+                    backupCfg = null;
+                    pppWritten = false;
+                    undo = "Se devolvió la antena a su configuración anterior.";
+                } catch (Exception e) {
+                    undo = "No se pudo devolver la configuración anterior: " + e.getMessage();
+                }
+            }
+            final String detail = ("Señal " + (sig != null ? sig + " dBm" : "—") + ". " + undo).trim();
             ui.post(() -> {
-                error(msg, "Tu antena tiene señal pero el servicio todavía no conecta. Puede ser el usuario del servicio: escríbenos y lo revisamos.");
+                fail(msg, "pppoe-no-conecta", detail);
                 button("Volver a comprobar", true, v -> verify());
-                helpButton("La antena tiene señal pero no conecta");
             });
         });
     }
 
-    private void doneScreen(boolean before) {
+    private void doneScreen(boolean before) { doneScreen(before, null); }
+
+    private void doneScreen(boolean before, JSONObject r) {
         gauge = null;
-        forgetKit();
+        if (!alignMode) forgetKit();
         screen(0, "¡Listo! 🎉");
         add(new Draw.Done(this));
-        para(before ? "Esta antena ya quedó instalada. ¡Disfruta tu internet!"
-                : "Tu internet ya está funcionando. " + ispName() + " recibió el aviso de tu instalación. ¡Gracias!");
+        if (alignMode) {
+            Integer b4 = r != null && r.has("signal_before") && !r.isNull("signal_before") ? r.optInt("signal_before") : null;
+            Integer now = r != null && r.has("signal") && !r.isNull("signal") ? r.optInt("signal") : null;
+            String better = b4 != null && now != null && now > b4 ? " La señal mejoró de " + b4 + " a " + now + " dBm." : "";
+            para("Tu antena quedó bien apuntada y tu internet está funcionando." + better + " " + ispName() + " recibió el aviso. ¡Gracias!");
+        } else {
+            para(before ? "Esta antena ya quedó instalada. ¡Disfruta tu internet!"
+                    : "Tu internet ya está funcionando. " + ispName() + " recibió el aviso de tu instalación. ¡Gracias!");
+        }
         button("Cerrar", true, v -> finish());
     }
 
-    private void helpButton(final String problem) {
+    /** Botón de ayuda: crea el código de referencia y abre WhatsApp con él. */
+    private void helpButton(final String reason, final String detail) {
         final String phone = kit != null ? kit.optString("support_phone", "").replaceAll("[^0-9]", "") : "";
         if (phone.isEmpty()) return;
         button("Pedir ayuda por WhatsApp", false, v -> {
-            String t = "Hola, estoy instalando mi antena (kit " + code + "). " + problem + "."
-                    + (liveSignal != null ? " Señal: " + liveSignal + " dBm." : "");
-            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + phone + "?text=" + Uri.encode(t))));
+            v.setEnabled(false);
+            report(reason, detail + (liveSignal != null ? ". Señal " + liveSignal + " dBm" : ""), ref -> {
+                v.setEnabled(true);
+                String t = "Hola, necesito ayuda con mi antena. Código: " + (ref != null ? ref : (alignMode ? "alinear " : "kit ") + code);
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + phone + "?text=" + Uri.encode(t))));
+            });
         });
     }
 
     static void open(Context c) { c.startActivity(new Intent(c, InstallActivity.class)); }
+
+    static void openAlign(Context c) { c.startActivity(new Intent(c, InstallActivity.class).putExtra("align", true)); }
 }

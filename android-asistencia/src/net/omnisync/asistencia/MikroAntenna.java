@@ -105,7 +105,7 @@ final class MikroAntenna implements Antenna {
         try {
             sock.connect(new InetSocketAddress(host, port), 6000);
         } catch (Exception e) {
-            throw new Exception("No encuentro la antena en " + host + ". Revisa que el cable de la antena esté en el puerto PoE y el del router en LAN, y que estés en el WiFi del router.");
+            throw new Fail("antena-no-encontrada", "Sin respuesta de la API de MikroTik en " + host + ":" + port + " (" + e.getMessage() + ")");
         }
         sock.setSoTimeout(20000);
         in = sock.getInputStream();
@@ -113,10 +113,10 @@ final class MikroAntenna implements Antenna {
         try {
             cmd("/login", "=name=" + user, "=password=" + pass);
         } catch (Exception e) {
-            throw new Exception("La antena no aceptó el acceso de la app (" + e.getMessage() + "). Comunícate con tu proveedor.");
+            throw new Fail("antena-acceso", "MikroTik en " + host + " rechazó el usuario de Ajustes (" + e.getMessage() + ")");
         }
         List<Map<String, String>> w = cmd("/interface/wireless/print");
-        if (w.isEmpty()) throw new Exception("Esta antena no tiene WiFi de enlace");
+        if (w.isEmpty()) throw new Fail("antena-acceso", "La MikroTik en " + host + " no tiene interfaz wireless (¿es un router y no la antena?)");
         Map<String, String> first = w.get(0);
         wlan = first.get(".id");
         profile = first.get("security-profile");
@@ -125,6 +125,12 @@ final class MikroAntenna implements Antenna {
     void close() {
         try { if (sock != null) sock.close(); } catch (Exception ignored) { }
         sock = null;
+    }
+
+    /** Map.getOrDefault no existe en Android 6. */
+    private static String val(Map<String, String> m, String k, String def) {
+        String v = m.get(k);
+        return v != null ? v : def;
     }
 
     private static Integer dbm(String s) {
@@ -139,9 +145,9 @@ final class MikroAntenna implements Antenna {
         List<Map<String, String>> r = cmd("/interface/wireless/monitor", "=.id=" + wlan, "=once=");
         if (r.isEmpty()) return l;
         Map<String, String> m = r.get(0);
-        String st = m.getOrDefault("status", "");
+        String st = val(m, "status", "");
         l.connected = st.startsWith("connected");
-        l.ssid = m.getOrDefault("ssid", "");
+        l.ssid = val(m, "ssid", "");
         if (l.connected) {
             l.signal = dbm(m.get("signal-strength"));
             l.ccq = dbm(m.get("tx-ccq"));
@@ -164,13 +170,70 @@ final class MikroAntenna implements Antenna {
         return new ArrayList<>(best.values());
     }
 
+    private Map<String, String> pppoeClient() throws Exception {
+        List<Map<String, String>> r = cmd("/interface/pppoe-client/print");
+        return r.isEmpty() ? null : r.get(0);
+    }
+
     @Override
-    public void setSector(String ssid, String key) throws Exception {
-        if (profile != null && !profile.isEmpty() && key != null && !key.isEmpty()) {
-            // Solo la clave: el modo y el tipo de seguridad vienen de la plantilla del kit
-            cmd("/interface/wireless/security-profiles/set", "=numbers=" + profile,
-                    "=wpa-pre-shared-key=" + key, "=wpa2-pre-shared-key=" + key);
+    public void configure(String ssid, String key, String pppUser, String pppPass) throws Exception {
+        Map<String, String> pc = null;
+        if (pppUser != null) {
+            pc = pppoeClient();
+            if (pc == null) throw new Fail("plantilla-sin-pppoe", "La MikroTik no tiene ningún pppoe-client en su configuración");
         }
-        cmd("/interface/wireless/set", "=.id=" + wlan, "=ssid=" + ssid);
+        try {
+            if (ssid != null) {
+                if (profile != null && !profile.isEmpty() && key != null && !key.isEmpty()) {
+                    // Solo la clave: el modo y el tipo de seguridad vienen de la plantilla del kit
+                    cmd("/interface/wireless/security-profiles/set", "=numbers=" + profile,
+                            "=wpa-pre-shared-key=" + key, "=wpa2-pre-shared-key=" + key);
+                }
+                cmd("/interface/wireless/set", "=.id=" + wlan, "=ssid=" + ssid);
+            }
+            if (pc != null) {
+                cmd("/interface/pppoe-client/set", "=.id=" + pc.get(".id"), "=user=" + pppUser,
+                        "=password=" + (pppPass == null ? "" : pppPass), "=disabled=no");
+            }
+        } catch (Fail f) {
+            throw f;
+        } catch (Exception e) {
+            throw new Fail("configurar", "RouterOS rechazó el cambio: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public Identity identity() throws Exception {
+        Identity id = new Identity();
+        Map<String, String> pc = pppoeClient();
+        if (pc != null && !"true".equals(pc.get("disabled"))) {
+            String u = pc.get("user");
+            if (u != null && !u.trim().isEmpty()) id.pppoeUser = u.trim();
+        }
+        for (Map<String, String> i : cmd("/interface/print")) {
+            String mac = i.get("mac-address");
+            if (mac == null || mac.isEmpty() || mac.startsWith("00:00:00")) continue;
+            mac = mac.toUpperCase(java.util.Locale.ROOT);
+            if (!id.macs.contains(mac)) id.macs.add(mac);
+        }
+        return id;
+    }
+
+    /** Solo el PPPoE (lo único que la app cambia además del sector). Null si RouterOS no muestra la clave. */
+    @Override
+    public String backup() throws Exception {
+        Map<String, String> pc = pppoeClient();
+        if (pc == null || !pc.containsKey("password")) return null;
+        return pc.get(".id") + "\n" + val(pc, "user", "") + "\n" + pc.get("password") + "\n" + val(pc, "disabled", "false");
+    }
+
+    @Override
+    public void restore(String backup) throws Exception {
+        if (backup == null) return;
+        String[] p = backup.split("\n", -1);
+        if (p.length < 4) return;
+        try { link(); } catch (Exception e) { login(); }
+        cmd("/interface/pppoe-client/set", "=.id=" + p[0], "=user=" + p[1], "=password=" + p[2],
+                "=disabled=" + ("true".equals(p[3]) ? "yes" : "no"));
     }
 }

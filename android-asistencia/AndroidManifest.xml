@@ -43,6 +43,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="omnisync" android:host="kit" />
             </intent-filter>
+            <!-- Alinear con el código de 6 números (omnisync://alinear/123456) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="omnisync" android:host="alinear" />
+            </intent-filter>
         </activity>
 
         <service

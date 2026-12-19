@@ -39,6 +39,42 @@ function newCode(): string {
 const str = (v: any, max = 200) => (v === undefined || v === null || v === '' ? null : String(v).trim().slice(0, max));
 const num = (v: any) => (v === undefined || v === null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
 
+// ─── Clave PPPoE del kit: cifrada en la base (AES-256-GCM) ─────────────
+function kitKey(): Buffer {
+  const s = process.env.JWT_SECRET;
+  if (!s) throw new Error('Falta JWT_SECRET en el servidor');
+  return crypto.createHash('sha256').update('omnisync-kit-pppoe:' + s).digest();
+}
+
+function seal(plain: string): string {
+  const iv = crypto.randomBytes(12);
+  const c = crypto.createCipheriv('aes-256-gcm', kitKey(), iv);
+  const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
+  return 'v1:' + Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64');
+}
+
+function unseal(v: string | null): string | null {
+  if (!v || !v.startsWith('v1:')) return null;
+  try {
+    const b = Buffer.from(v.slice(3), 'base64');
+    const d = crypto.createDecipheriv('aes-256-gcm', kitKey(), b.subarray(0, 12));
+    d.setAuthTag(b.subarray(12, 28));
+    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
+  } catch { return null; }
+}
+
+/** Clave nueva del formulario: vacío = no cambiar (undefined), "-" = borrar (null). */
+function passInput(v: any): string | null | undefined {
+  if (v === undefined || v === null || v === '') return undefined;
+  if (v === '-') return null;
+  return seal(String(v).slice(0, 128));
+}
+
+/** MAC sin separadores y en mayúsculas, para comparar con el Caller ID del PPPoE. */
+const normMac = (m: any) => String(m || '').toUpperCase().replace(/[^0-9A-F]/g, '');
+const macList = (v: any): string[] =>
+  Array.isArray(v) ? [...new Set(v.map(normMac).filter((m: string) => m.length === 12 && m !== '000000000000'))].slice(0, 16) as string[] : [];
+
 // ─── Ajustes ───────────────────────────────────────────────────────────
 async function settingsRow(tenantId: string | null) {
   const { rows } = await pool.query(
@@ -145,8 +181,8 @@ installRouter.delete('/sectors/:id', async (req: AuthRequest, res: Response) => 
 installRouter.get('/kits', async (req: AuthRequest, res: Response) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, code, brand, model, mac, antenna_ip, pppoe_user, client_name, client_phone, notes, status,
-              created_at, assigned_at, started_at, done_at, progress, result
+      `SELECT id, code, brand, model, mac, antenna_ip, pppoe_user, (pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set,
+              client_name, client_phone, notes, status, created_at, assigned_at, started_at, done_at, progress, result
          FROM install_kits WHERE ($1 OR tenant_id IS NOT DISTINCT FROM $2) ORDER BY created_at DESC LIMIT 300`,
       [scopeAll(req), tenantOf(req)]);
     res.json({ data: rows });
@@ -165,13 +201,14 @@ function kitValues(b: any) {
 installRouter.post('/kits', async (req: AuthRequest, res: Response) => {
   try {
     const k = kitValues(req.body || {});
+    const pass = passInput(req.body?.pppoe_pass) ?? null;
     for (let i = 0; i < 5; i++) {
       try {
         const { rows } = await pool.query(
-          `INSERT INTO install_kits (tenant_id, code, brand, model, mac, antenna_ip, pppoe_user, client_name, client_phone, notes, status, created_by, assigned_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, CASE WHEN $11 = 'assigned' THEN now() END) RETURNING id, code`,
+          `INSERT INTO install_kits (tenant_id, code, brand, model, mac, antenna_ip, pppoe_user, client_name, client_phone, notes, status, created_by, assigned_at, pppoe_pass_enc)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, CASE WHEN $11 = 'assigned' THEN now() END, $13) RETURNING id, code`,
           [tenantOf(req), newCode(), k.brand, k.model, k.mac, k.antenna_ip, k.pppoe_user, k.client_name, k.client_phone, k.notes,
-           k.pppoe_user ? 'assigned' : 'ready', req.userId || null]);
+           k.pppoe_user ? 'assigned' : 'ready', req.userId || null, k.pppoe_user ? pass : null]);
         return res.json({ data: rows[0] });
       } catch (e: any) {
         if (e.code !== '23505') throw e; // código repetido: se intenta otro
@@ -184,12 +221,17 @@ installRouter.post('/kits', async (req: AuthRequest, res: Response) => {
 installRouter.put('/kits/:id', async (req: AuthRequest, res: Response) => {
   try {
     const k = kitValues(req.body || {});
+    // Clave PPPoE: vacío = no cambiar, "-" = borrar; sin usuario no se guarda clave
+    const p = passInput(req.body?.pppoe_pass);
+    const passMode = !k.pppoe_user || p === null ? 'clear' : p === undefined ? 'keep' : 'set';
     const { rowCount } = await pool.query(
       `UPDATE install_kits SET brand=$3, model=$4, mac=$5, antenna_ip=$6, pppoe_user=$7, client_name=$8, client_phone=$9, notes=$10,
          status = CASE WHEN status IN ('ready','assigned') THEN (CASE WHEN $7::text IS NULL THEN 'ready' ELSE 'assigned' END) ELSE status END,
-         assigned_at = CASE WHEN $7::text IS NOT NULL AND assigned_at IS NULL THEN now() ELSE assigned_at END
+         assigned_at = CASE WHEN $7::text IS NOT NULL AND assigned_at IS NULL THEN now() ELSE assigned_at END,
+         pppoe_pass_enc = CASE $12::text WHEN 'keep' THEN pppoe_pass_enc WHEN 'set' THEN $13 ELSE NULL END
        WHERE id=$1 AND ($2::boolean OR tenant_id IS NOT DISTINCT FROM $11)`,
-      [req.params.id, scopeAll(req), k.brand, k.model, k.mac, k.antenna_ip, k.pppoe_user, k.client_name, k.client_phone, k.notes, tenantOf(req)]);
+      [req.params.id, scopeAll(req), k.brand, k.model, k.mac, k.antenna_ip, k.pppoe_user, k.client_name, k.client_phone, k.notes, tenantOf(req),
+       passMode, passMode === 'set' ? p : null]);
     if (!rowCount) return res.status(404).json({ error: 'Kit no encontrado' });
     res.json({ data: { ok: true } });
   } catch (e: any) { res.status(400).json({ error: e.message }); }
@@ -215,6 +257,96 @@ installRouter.delete('/kits/:id', async (req: AuthRequest, res: Response) => {
     await pool.query(`DELETE FROM install_kits WHERE id=$1 AND ($2 OR tenant_id IS NOT DISTINCT FROM $3)`,
       [req.params.id, scopeAll(req), tenantOf(req)]);
     res.json({ data: { ok: true } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+// ─── Códigos para alinear (clientes que ya tienen servicio) ────────────
+const ALIGN_HOURS = 2;
+
+function newAlignCode(): string {
+  return String(crypto.randomInt(100000, 1000000));
+}
+
+installRouter.get('/align', async (req: AuthRequest, res: Response) => {
+  try {
+    // Los vencidos se marcan al listar
+    await pool.query(`UPDATE install_align_codes SET status='expired' WHERE status='open' AND expires_at < now()`);
+    const { rows } = await pool.query(
+      `SELECT id, code, client_name, client_phone, pppoe_user, status, created_at, expires_at, started_at, used_at, identity, progress, result
+         FROM install_align_codes WHERE ($1 OR tenant_id IS NOT DISTINCT FROM $2) ORDER BY created_at DESC LIMIT 100`,
+      [scopeAll(req), tenantOf(req)]);
+    res.json({ data: rows });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+installRouter.post('/align', async (req: AuthRequest, res: Response) => {
+  try {
+    const b = req.body || {};
+    const hours = Math.min(Math.max(num(b.hours) || ALIGN_HOURS, 0.25), 48);
+    for (let i = 0; i < 10; i++) {
+      const code = newAlignCode();
+      const { rows: used } = await pool.query(
+        `SELECT 1 FROM install_align_codes WHERE code = $1 AND status = 'open' AND expires_at > now()`, [code]);
+      if (used.length) continue;
+      const { rows } = await pool.query(
+        `INSERT INTO install_align_codes (tenant_id, code, client_name, client_phone, pppoe_user, created_by, expires_at)
+         VALUES ($1,$2,$3,$4,$5,$6, now() + make_interval(mins => $7)) RETURNING id, code, expires_at`,
+        [tenantOf(req), code, str(b.client_name, 100), str(b.client_phone, 30), str(b.pppoe_user, 80), req.userId || null, Math.round(hours * 60)]);
+      return res.json({ data: rows[0] });
+    }
+    res.status(500).json({ error: 'No se pudo generar el código' });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+/** Más tiempo a un código vigente o vencido (no a uno ya usado o cancelado). */
+installRouter.post('/align/:id/extend', async (req: AuthRequest, res: Response) => {
+  try {
+    const hours = Math.min(Math.max(num(req.body?.hours) || ALIGN_HOURS, 0.25), 48);
+    const { rows } = await pool.query(
+      `SELECT id, code, status FROM install_align_codes WHERE id=$1 AND ($2 OR tenant_id IS NOT DISTINCT FROM $3)`,
+      [req.params.id, scopeAll(req), tenantOf(req)]);
+    const a = rows[0];
+    if (!a) return res.status(404).json({ error: 'Código no encontrado' });
+    if (!['open', 'expired'].includes(a.status)) return res.status(400).json({ error: 'Ese código ya se usó o se canceló: genera uno nuevo' });
+    // Un código vencido pudo salir otra vez para otro cliente
+    const { rows: clash } = await pool.query(
+      `SELECT 1 FROM install_align_codes WHERE code=$1 AND id<>$2 AND status='open' AND expires_at > now()`, [a.code, a.id]);
+    if (clash.length) return res.status(409).json({ error: 'Ese número ya lo tiene otro código vigente: genera uno nuevo' });
+    const { rows: up } = await pool.query(
+      `UPDATE install_align_codes SET status='open', expires_at = GREATEST(expires_at, now()) + make_interval(mins => $2)
+        WHERE id=$1 RETURNING expires_at`, [a.id, Math.round(hours * 60)]);
+    res.json({ data: up[0] });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+installRouter.post('/align/:id/cancel', async (req: AuthRequest, res: Response) => {
+  try {
+    await pool.query(
+      `UPDATE install_align_codes SET status='cancelled' WHERE id=$1 AND status='open' AND ($2 OR tenant_id IS NOT DISTINCT FROM $3)`,
+      [req.params.id, scopeAll(req), tenantOf(req)]);
+    res.json({ data: { ok: true } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+installRouter.delete('/align/:id', async (req: AuthRequest, res: Response) => {
+  try {
+    await pool.query(`DELETE FROM install_align_codes WHERE id=$1 AND ($2 OR tenant_id IS NOT DISTINCT FROM $3)`,
+      [req.params.id, scopeAll(req), tenantOf(req)]);
+    res.json({ data: { ok: true } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+// ─── Códigos de referencia (lo que el cliente te envía cuando algo falla) ──
+installRouter.get('/refs', async (req: AuthRequest, res: Response) => {
+  try {
+    const q = String(req.query.q || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const ref = q ? (q.startsWith('R') ? `R-${q.slice(1)}` : `R-${q}`) : null;
+    const { rows } = await pool.query(
+      `SELECT ref, kind, code, client_name, pppoe_user, step, reason, detail, data, created_at
+         FROM install_refs WHERE ($1 OR tenant_id IS NOT DISTINCT FROM $2) AND ($3::text IS NULL OR ref = $3)
+        ORDER BY created_at DESC LIMIT 50`,
+      [scopeAll(req), tenantOf(req), ref]);
+    res.json({ data: rows });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
@@ -280,9 +412,12 @@ installPublicRouter.get('/:code', async (req: Request, res: Response) => {
       `SELECT name, ssid, wifi_key, tower, latitude, longitude, azimuth FROM install_sectors
         WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled AND kind = $2 ORDER BY tower NULLS LAST, name`,
       [kit.tenant_id, KIND_BY_BRAND[kit.brand]]);
+    // PPPoE para escribir en la antena: solo si el kit tiene clave (si no, la app solo espera)
+    const pass = unseal(kit.pppoe_pass_enc);
     res.json({
       data: {
         ...base, antenna,
+        pppoe: kit.pppoe_user && pass ? { user: kit.pppoe_user, pass } : null,
         sectors: sectors.map((r: any) => ({ ...r, wifi_key: r.wifi_key || generalKey })),
       },
     });
@@ -305,12 +440,108 @@ installPublicRouter.post('/:code/progress', async (req: Request, res: Response) 
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
-async function pppoeOnline(tenantId: string | null, user: string | null): Promise<boolean> {
-  if (!user) return false;
+/**
+ * ¿Está conectado ese cliente? Por usuario PPPoE o por la MAC de su antena
+ * (el Caller ID que guarda el monitor de PPPoE de cada router).
+ */
+async function pppoeOnline(tenantId: string | null, user: string | null, macs: string[] = []): Promise<boolean> {
+  if (!user && !macs.length) return false;
   const { rows } = await pool.query(
     `SELECT 1 FROM pppoe_sessions p JOIN mikrotik_devices m ON m.id = p.mikrotik_id
-      WHERE lower(p.username) = lower($1) AND p.is_online AND m.tenant_id IS NOT DISTINCT FROM $2 LIMIT 1`, [user, tenantId]);
+      WHERE p.is_online AND m.tenant_id IS NOT DISTINCT FROM $2
+        AND (($1::text IS NOT NULL AND lower(p.username) = lower($1))
+          OR upper(regexp_replace(coalesce(p.caller_id, ''), '[^0-9A-Fa-f]', '', 'g')) = ANY($3::text[]))
+      LIMIT 1`, [user, tenantId, macs]);
   return rows.length > 0;
+}
+
+/** Último rastro de ese usuario en los routers (para explicar en el panel por qué no conecta). */
+async function pppoeTrace(tenantId: string | null, user: string | null): Promise<string> {
+  if (!user) return 'El kit no tiene usuario PPPoE.';
+  const { rows } = await pool.query(
+    `SELECT m.name, p.is_online, p.last_up, p.last_down, p.caller_id FROM pppoe_sessions p JOIN mikrotik_devices m ON m.id = p.mikrotik_id
+      WHERE lower(p.username) = lower($1) AND m.tenant_id IS NOT DISTINCT FROM $2
+      ORDER BY p.last_seen DESC NULLS LAST LIMIT 1`, [user, tenantId]);
+  const r = rows[0];
+  if (!r) return `El usuario ${user} nunca se ha conectado en tus routers: revisa que exista en el router o RADIUS del sector y que la clave sea la misma del kit.`;
+  const when = (d: any) => (d ? new Date(d).toLocaleString('es-CO', { timeZone: 'America/Bogota' }) : '—');
+  return r.is_online
+    ? `El usuario ${user} aparece conectado en ${r.name} (Caller ID ${r.caller_id || '—'}).`
+    : `El usuario ${user} se vio por última vez en ${r.name}: conectó ${when(r.last_up)}, se desconectó ${when(r.last_down)}.`;
+}
+
+async function notifyIsp(tenantId: string | null, plain: string) {
+  const html = plain.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  notifyTelegram(tenantId, html).catch(() => undefined);
+  if (tenantId) {
+    const { rows } = await pool.query(`SELECT enable_whatsapp FROM tenants WHERE id = $1`, [tenantId]).catch(() => ({ rows: [] as any[] }));
+    if (rows[0]?.enable_whatsapp) notifyAdmin(tenantId, plain).catch(() => undefined);
+  }
+}
+
+// ─── Códigos de referencia ─────────────────────────────────────────────
+const REASONS: Record<string, string> = {
+  'antena-no-encontrada': 'La app no encontró la antena en la red de la casa',
+  'antena-acceso': 'La antena no aceptó el usuario y la clave de Ajustes (o la API de MikroTik está cerrada)',
+  'escaneo': 'La antena no pudo escanear los sectores',
+  'sin-torre': 'La antena no ve ningún sector tuyo',
+  'configurar': 'No se pudo guardar la configuración en la antena',
+  'plantilla-sin-pppoe': 'La antena no tiene PPPoE en su plantilla: configúrala en modo router con PPPoE antes de entregarla',
+  'senal-baja': 'No logra buena señal',
+  'pppoe-no-conecta': 'La antena tiene señal pero el PPPoE no conecta',
+  'antena-ajena': 'La antena leída no es la del cliente de este código',
+  'ayuda': 'El cliente pidió ayuda',
+};
+
+function newRef(): string {
+  const abc = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  let c = '';
+  for (let i = 0; i < 4; i++) c += abc[crypto.randomInt(abc.length)];
+  return 'R-' + c;
+}
+
+/**
+ * Guarda la falla con un código corto. El cliente solo ve el código; el detalle
+ * (usuario, MAC, IP, mensaje de la antena) queda en el panel. Si el mismo kit
+ * repite la misma falla en 15 minutos se devuelve el mismo código y no se avisa otra vez.
+ */
+async function makeRef(o: {
+  tenantId: string | null; kind: 'kit' | 'align'; kitId?: string | null; alignId?: string | null; code: string;
+  client: string | null; pppoeUser: string | null; step: string | null; reason: string; detail: string | null; data: any;
+}): Promise<string> {
+  const reason = REASONS[o.reason] ? o.reason : 'ayuda';
+  const { rows: same } = await pool.query(
+    `SELECT ref FROM install_refs WHERE code = $1 AND reason = $2 AND created_at > now() - interval '15 minutes'
+      ORDER BY created_at DESC LIMIT 1`, [o.code, reason]);
+  if (same[0]) return same[0].ref;
+  for (let i = 0; i < 6; i++) {
+    const ref = newRef();
+    try {
+      await pool.query(
+        `INSERT INTO install_refs (ref, tenant_id, kind, kit_id, align_id, code, client_name, pppoe_user, step, reason, detail, data)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+        [ref, o.tenantId, o.kind, o.kitId || null, o.alignId || null, o.code, o.client, o.pppoeUser, o.step, reason, o.detail, o.data]);
+      const who = o.client || o.pppoeUser || o.code;
+      notifyIsp(o.tenantId, `⚠️ ${ref} · ${o.kind === 'kit' ? 'Kit' : 'Alineación'} de ${who}\n${REASONS[reason]}` +
+        (o.detail ? `\n${o.detail.slice(0, 300)}` : '') + `\nDetalle en Omnisync → Kits → Referencias.`).catch(() => undefined);
+      return ref;
+    } catch (e: any) {
+      if (e.code !== '23505') throw e;
+    }
+  }
+  throw new Error('No se pudo generar el código');
+}
+
+function reportBody(b: any) {
+  return {
+    step: str(b.step, 40),
+    reason: str(b.reason, 40) || 'ayuda',
+    detail: str(b.detail, 1000),
+    data: {
+      sector: str(b.sector, 80), signal: num(b.signal), brand: str(b.brand, 20),
+      pppoe_read: str(b.pppoe_user, 80), macs: macList(b.macs), device: str(b.device, 120),
+    },
+  };
 }
 
 /**
@@ -324,7 +555,7 @@ installPublicRouter.post('/:code/finish', async (req: Request, res: Response) =>
     const b = req.body || {};
     const result = {
       sector: str(b.sector, 80), ssid: str(b.ssid, 32), signal: num(b.signal), ccq: num(b.ccq), lat: num(b.lat), lng: num(b.lng),
-      device: str(b.device, 120),
+      device: str(b.device, 120), macs: macList(b.macs),
     };
     const online = await pppoeOnline(kit.tenant_id, kit.pppoe_user);
     if (!online) {
@@ -334,14 +565,143 @@ installPublicRouter.post('/:code/finish', async (req: Request, res: Response) =>
     }
     await pool.query(`UPDATE install_kits SET status='done', done_at=now(), result=$2 WHERE id=$1`, [kit.id, result]);
     const who = kit.client_name || kit.pppoe_user;
-    const plain = `✅ Autoinstalación completa: ${who} (${kit.pppoe_user})\nSector: ${result.sector || result.ssid || '—'} · señal ${result.signal ?? '—'} dBm` +
-      (result.lat && result.lng ? `\nUbicación: https://maps.google.com/?q=${result.lat},${result.lng}` : '');
-    const html = plain.replace(/&/g, '&amp;').replace(/</g, '&lt;');
-    notifyTelegram(kit.tenant_id, html).catch(() => undefined);
-    if (kit.tenant_id) {
-      const { rows } = await pool.query(`SELECT enable_whatsapp FROM tenants WHERE id = $1`, [kit.tenant_id]).catch(() => ({ rows: [] as any[] }));
-      if (rows[0]?.enable_whatsapp) notifyAdmin(kit.tenant_id, plain).catch(() => undefined);
-    }
+    notifyIsp(kit.tenant_id, `✅ Autoinstalación completa: ${who} (${kit.pppoe_user})\nSector: ${result.sector || result.ssid || '—'} · señal ${result.signal ?? '—'} dBm` +
+      (result.lat && result.lng ? `\nUbicación: https://maps.google.com/?q=${result.lat},${result.lng}` : '')).catch(() => undefined);
     res.json({ data: { online: true } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+/** Falla en un kit: devuelve el código de referencia para el cliente. */
+installPublicRouter.post('/:code/report', async (req: Request, res: Response) => {
+  try {
+    if (tooMany(clientIp(req))) return res.status(429).json({ error: 'Demasiados intentos. Espera un minuto.' });
+    const kit = await kitByCode(cleanCode(req.params.code));
+    if (!kit || kit.status === 'cancelled') return res.status(404).json({ error: 'Código no válido' });
+    const r = reportBody(req.body || {});
+    let detail = r.detail;
+    if (r.reason === 'pppoe-no-conecta') detail = [await pppoeTrace(kit.tenant_id, kit.pppoe_user), detail].filter(Boolean).join(' · ');
+    const ref = await makeRef({
+      tenantId: kit.tenant_id, kind: 'kit', kitId: kit.id, code: kit.code, client: kit.client_name, pppoeUser: kit.pppoe_user,
+      step: r.step, reason: r.reason, detail, data: r.data,
+    });
+    res.json({ data: { ref } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+// ─── Alinear (app, con el código de 6 números) ─────────────────────────
+async function alignByCode(code: string) {
+  const c = String(code || '').replace(/[^0-9]/g, '').slice(0, 6);
+  if (c.length !== 6) return null;
+  const { rows } = await pool.query(
+    `SELECT * FROM install_align_codes WHERE code = $1 AND status = 'open' AND expires_at > now()
+      ORDER BY created_at DESC LIMIT 1`, [c]);
+  return rows[0] || null;
+}
+
+const alignFail = { error: 'Código no válido o vencido. Pide uno nuevo a tu proveedor.' };
+
+installPublicRouter.get('/align/:code', async (req: Request, res: Response) => {
+  try {
+    if (tooMany(clientIp(req))) return res.status(429).json({ error: 'Demasiados intentos. Espera un minuto.' });
+    const a = await alignByCode(req.params.code);
+    if (!a) return res.status(404).json(alignFail);
+    const s = await settingsRow(a.tenant_id);
+    // La app prueba primero Ubiquiti y luego MikroTik con los datos de Ajustes
+    const antennas = [
+      { brand: 'ubiquiti', ip: s?.ubnt_ip || '192.168.1.20', user: s?.ubnt_user || '', pass: s?.ubnt_pass || '' },
+      { brand: 'mikrotik', ip: s?.mk_ip || '192.168.88.1', user: s?.mk_user || '', pass: s?.mk_pass || '', api_port: s?.mk_api_port || 8728 },
+    ].filter((x) => x.user);
+    const { rows: sectors } = await pool.query(
+      `SELECT name, ssid, kind, tower, latitude, longitude FROM install_sectors
+        WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled ORDER BY tower NULLS LAST, name`, [a.tenant_id]);
+    await pool.query(`UPDATE install_align_codes SET started_at = COALESCE(started_at, now()) WHERE id = $1`, [a.id]);
+    res.json({
+      data: {
+        code: a.code, client: firstName(a.client_name), isp: await ispOf(a.tenant_id), support_phone: s?.support_phone || null,
+        expires_at: a.expires_at, antennas, sectors,
+      },
+    });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+/**
+ * La app leyó la antena: usuario PPPoE y MACs. Si el código es de un cliente,
+ * la antena tiene que ser la suya (por usuario PPPoE).
+ */
+installPublicRouter.post('/align/:code/identify', async (req: Request, res: Response) => {
+  try {
+    if (tooMany(clientIp(req))) return res.status(429).json({ error: 'Demasiados intentos. Espera un minuto.' });
+    const a = await alignByCode(req.params.code);
+    if (!a) return res.status(404).json(alignFail);
+    const b = req.body || {};
+    const identity = {
+      brand: str(b.brand, 20), pppoe_user: str(b.pppoe_user, 80), macs: macList(b.macs),
+      sector: str(b.sector, 80), signal_before: num(b.signal), at: new Date().toISOString(),
+    };
+    if (a.pppoe_user && (!identity.pppoe_user || identity.pppoe_user.toLowerCase() !== a.pppoe_user.toLowerCase())) {
+      const ref = await makeRef({
+        tenantId: a.tenant_id, kind: 'align', alignId: a.id, code: a.code, client: a.client_name, pppoeUser: a.pppoe_user,
+        step: 'identificar', reason: 'antena-ajena',
+        detail: `El código es para ${a.pppoe_user} y la antena tiene ${identity.pppoe_user || 'ningún usuario PPPoE'} (MAC ${identity.macs.join(', ') || '—'}).`,
+        data: identity,
+      });
+      return res.status(403).json({ error: 'Esta antena no corresponde a tu código.', ref });
+    }
+    await pool.query(`UPDATE install_align_codes SET identity = $2 WHERE id = $1`, [a.id, identity]);
+    res.json({ data: { ok: true } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+installPublicRouter.post('/align/:code/progress', async (req: Request, res: Response) => {
+  try {
+    const a = await alignByCode(req.params.code);
+    if (!a) return res.status(404).json(alignFail);
+    const b = req.body || {};
+    const progress = { step: str(b.step, 40), sector: str(b.sector, 80), signal: num(b.signal), at: new Date().toISOString() };
+    await pool.query(`UPDATE install_align_codes SET progress = $2 WHERE id = $1`, [a.id, progress]);
+    res.json({ data: { ok: true } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+installPublicRouter.post('/align/:code/finish', async (req: Request, res: Response) => {
+  try {
+    const a = await alignByCode(req.params.code);
+    if (!a) return res.status(404).json(alignFail);
+    const b = req.body || {};
+    const id = a.identity || {};
+    const user = id.pppoe_user || a.pppoe_user || null;
+    const macs: string[] = id.macs || [];
+    const result = {
+      sector: str(b.sector, 80), ssid: str(b.ssid, 32), signal_before: id.signal_before ?? null, signal: num(b.signal), ccq: num(b.ccq),
+      pppoe_user: user, macs, lat: num(b.lat), lng: num(b.lng), device: str(b.device, 120),
+    };
+    if (!(await pppoeOnline(a.tenant_id, user, macs))) {
+      await pool.query(`UPDATE install_align_codes SET progress = $2 WHERE id = $1`,
+        [a.id, { sector: result.sector, signal: result.signal, step: 'esperando-pppoe', at: new Date().toISOString() }]);
+      return res.json({ data: { online: false } });
+    }
+    await pool.query(`UPDATE install_align_codes SET status='used', used_at=now(), result=$2 WHERE id=$1`, [a.id, result]);
+    const who = a.client_name || user || 'cliente';
+    const before = result.signal_before != null ? `${result.signal_before} → ` : '';
+    notifyIsp(a.tenant_id, `🎯 Antena alineada: ${who}${user ? ` (${user})` : ''}\nSector: ${result.sector || result.ssid || '—'} · señal ${before}${result.signal ?? '—'} dBm`)
+      .catch(() => undefined);
+    res.json({ data: { online: true, signal_before: result.signal_before, signal: result.signal } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+installPublicRouter.post('/align/:code/report', async (req: Request, res: Response) => {
+  try {
+    if (tooMany(clientIp(req))) return res.status(429).json({ error: 'Demasiados intentos. Espera un minuto.' });
+    const a = await alignByCode(req.params.code);
+    if (!a) return res.status(404).json(alignFail);
+    const r = reportBody(req.body || {});
+    const id = a.identity || {};
+    let detail = r.detail;
+    if (r.reason === 'pppoe-no-conecta') detail = [await pppoeTrace(a.tenant_id, id.pppoe_user || a.pppoe_user), detail].filter(Boolean).join(' · ');
+    const ref = await makeRef({
+      tenantId: a.tenant_id, kind: 'align', alignId: a.id, code: a.code, client: a.client_name,
+      pppoeUser: id.pppoe_user || a.pppoe_user || r.data.pppoe_read, step: r.step, reason: r.reason, detail, data: { ...r.data, identity: id },
+    });
+    res.json({ data: { ref } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

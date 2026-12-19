@@ -106,13 +106,14 @@ final class Net {
         } catch (Exception e) {
             throw new Exception("Omnisync respondió algo inesperado (" + code + ")");
         }
-        if (code >= 400) throw new ApiError(code, json.optString("error", "Error " + code));
+        if (code >= 400) throw new ApiError(code, json.optString("error", "Error " + code), json);
         return json.optJSONObject("data") != null ? json.optJSONObject("data") : new JSONObject();
     }
 
     static final class ApiError extends Exception {
         final int code;
-        ApiError(int code, String msg) { super(msg); this.code = code; }
+        final JSONObject body;
+        ApiError(int code, String msg, JSONObject body) { super(msg); this.code = code; this.body = body; }
     }
 
     /** Android 15 dibuja bajo las barras del sistema: deja espacio arriba y abajo. */

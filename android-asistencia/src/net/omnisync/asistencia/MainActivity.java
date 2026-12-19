@@ -98,6 +98,9 @@ public class MainActivity extends Activity {
         Button install = button("📡  Instalar mi antena", true);
         install.setOnClickListener(v -> InstallActivity.open(this));
         homeBox.addView(install);
+        Button align = button("🎯  Alinear mi antena", false);
+        align.setOnClickListener(v -> InstallActivity.openAlign(this));
+        homeBox.addView(align);
         Button wifi = button("🔑  Cambiar contraseña WiFi", false);
         wifi.setOnClickListener(v -> { asking = true; status.setText(""); });
         homeBox.addView(wifi);
