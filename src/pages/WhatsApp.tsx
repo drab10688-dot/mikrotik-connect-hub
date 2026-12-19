@@ -287,8 +287,8 @@ function NumberEditor({ open, onClose, tenantId, number, isNew }: { open: boolea
         </DialogHeader>
         <div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="space-y-1"><Label>Nombre interno</Label><Input value={f.label} onChange={(e) => set("label", e.target.value)} placeholder="Suros Empresas" /></div>
-            <div className="space-y-1"><Label>Nombre que ve el cliente ({"{organizacion}"})</Label><Input value={f.display_name} onChange={(e) => set("display_name", e.target.value)} placeholder="Suros Comunicaciones" /></div>
+            <div className="space-y-1"><Label>Nombre interno</Label><Input value={f.label} onChange={(e) => set("label", e.target.value)} placeholder="Omnisync Hogar" /></div>
+            <div className="space-y-1"><Label>Nombre que ve el cliente ({"{organizacion}"})</Label><Input value={f.display_name} onChange={(e) => set("display_name", e.target.value)} placeholder="Omnisync Internet" /></div>
           </div>
           <div>
             <p className="text-sm font-medium mb-2">Ritmo <span className="text-muted-foreground font-normal">· unos {perHour} por hora</span></p>
@@ -343,7 +343,7 @@ function NumberEditor({ open, onClose, tenantId, number, isNew }: { open: boolea
             <div className="space-y-1"><Label>Medios de pago ({"{medios_pago}"})</Label><Textarea rows={3} value={f.payment_info} onChange={(e) => set("payment_info", e.target.value)} placeholder={"Nequi 300 000 0000\nBre-B @suros"} /></div>
             <div className="space-y-1">
               <Label>Link de pago ({"{link_pago}"})</Label><Input value={f.payment_link} onChange={(e) => set("payment_link", e.target.value)} placeholder="https://suros-comunicaciones.com/pago-cliente" />
-              <Label className="pt-2 block">Firma al final</Label><Input value={f.signature} onChange={(e) => set("signature", e.target.value)} placeholder="— Suros Comunicaciones" />
+              <Label className="pt-2 block">Firma al final</Label><Input value={f.signature} onChange={(e) => set("signature", e.target.value)} placeholder="— Omnisync Internet" />
             </div>
           </div>
           <div className="space-y-1">

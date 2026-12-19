@@ -189,7 +189,7 @@ function SectorDialog({ sector, onClose }: { sector: any | null; onClose: () => 
       <DialogContent className="max-w-lg">
         <DialogHeader><DialogTitle>{sector?.id ? "Editar sector" : "Nuevo sector"}</DialogTitle></DialogHeader>
         <div className="grid grid-cols-2 gap-3">
-          <div className="space-y-1"><Label>Nombre</Label><Input value={f.name} onChange={set("name")} placeholder="LOMA Sector 2" /></div>
+          <div className="space-y-1"><Label>Nombre</Label><Input value={f.name} onChange={set("name")} placeholder="Omnisync Sector 1" /></div>
           <div className="space-y-1"><Label>SSID</Label><Input value={f.ssid} onChange={set("ssid")} /></div>
           <div className="space-y-1">
             <Label>Tipo</Label>
@@ -198,7 +198,7 @@ function SectorDialog({ sector, onClose }: { sector: any | null; onClose: () => 
               <SelectContent><SelectItem value="airmax">Ubiquiti airMAX</SelectItem><SelectItem value="mikrotik">MikroTik</SelectItem></SelectContent>
             </Select>
           </div>
-          <div className="space-y-1"><Label>Torre</Label><Input value={f.tower} onChange={set("tower")} placeholder="LOMA" /></div>
+          <div className="space-y-1"><Label>Torre</Label><Input value={f.tower} onChange={set("tower")} placeholder="Torre Omnisync" /></div>
           <div className="space-y-1"><Label>Latitud</Label><Input value={f.latitude} onChange={set("latitude")} placeholder="3.4516" /></div>
           <div className="space-y-1"><Label>Longitud</Label><Input value={f.longitude} onChange={set("longitude")} placeholder="-76.5320" /></div>
           <div className="space-y-1"><Label>Hacia dónde apunta (°)</Label><Input value={f.azimuth} onChange={set("azimuth")} placeholder="0 = norte, 90 = este" /></div>
