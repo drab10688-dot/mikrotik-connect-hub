@@ -5,7 +5,7 @@ const omnisyncLogo = omnisyncBrand.url;
 import {
   LayoutDashboard, Activity, Settings, LogOut, Router, Radar,
   ImagePlus, X, Radio, Antenna, Building2, Globe, Network, ShieldCheck, Users, KeyRound, UserPlus,
-  Mail, DatabaseBackup, Lock, MonitorCog, MessageCircle, FileClock, Headset, Package,
+  Mail, DatabaseBackup, Lock, MonitorCog, MessageCircle, FileClock, Headset, Package, HardHat,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useNavigate } from "react-router-dom";
@@ -46,6 +46,7 @@ const menuItems: MenuEntry[] = [
   { icon: Radio, label: "Credenciales y VPN", path: "/acs", section: "vpn", group: "Infraestructura" },
   { icon: Settings, label: "Configuración", path: "/settings", section: "configuracion", group: "Infraestructura" },
   { icon: Activity, label: "Diagnóstico API", path: "/diagnostics", section: "diagnostico", group: "Infraestructura" },
+  { icon: HardHat, label: "Técnicos", path: "/tecnicos", adminOnly: true, group: "Administración" },
   { icon: Users, label: "Usuarios", path: "/admin/users", adminOnly: true, group: "Administración" },
   { icon: KeyRound, label: "Roles y permisos", path: "/admin/permissions", adminOnly: true, group: "Administración" },
   { icon: DatabaseBackup, label: "Copias de seguridad", path: "/admin/respaldos", adminOnly: true, group: "Administración" },

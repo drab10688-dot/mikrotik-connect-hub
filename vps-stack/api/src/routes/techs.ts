@@ -1,0 +1,184 @@
+import { Router, Response } from 'express';
+import bcrypt from 'bcryptjs';
+import { pool } from '../lib/db';
+import { AuthRequest } from '../middleware/auth';
+import {
+  getUispConn, normalizeBaseUrl, sealSecret, testUisp, listOrganizations, listInternetPlans,
+} from '../lib/uisp';
+import { umCatalog, umDevices, parseRanges } from '../lib/user-manager';
+
+/**
+ * Panel (admin del ISP): conexión con UISP y técnicos que registran clientes
+ * desde la app "Omnisync Técnico". Las claves de UISP y de los técnicos nunca
+ * se devuelven.
+ */
+export const techsRouter = Router();
+
+const tenantOf = (req: AuthRequest, res: Response): string | null => {
+  if (req.tenantId) return req.tenantId;
+  res.status(400).json({ error: 'Elige primero el ISP en el selector de arriba' });
+  return null;
+};
+const fail = (res: Response, e: any) => res.status(500).json({ error: String(e?.message || e) });
+
+// ─── Conexión UISP ─────────────────────────────────────────────────────
+techsRouter.get('/uisp', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    const { rows } = await pool.query(`SELECT * FROM uisp_connections WHERE tenant_id = $1`, [t]);
+    const r = rows[0];
+    res.json({ data: { base_url: r?.base_url || '', has_crm_key: !!r?.crm_key_enc, has_nms_token: !!r?.nms_token_enc, last_test: r?.last_test || null, updated_at: r?.updated_at || null } });
+  } catch (e) { fail(res, e); }
+});
+
+techsRouter.put('/uisp', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    const base = normalizeBaseUrl(String(req.body?.base_url || ''));
+    if (!base) return res.status(400).json({ error: 'Escribe la dirección de tu UISP, por ejemplo https://suros.xyz' });
+    const crmKey = String(req.body?.crm_key ?? '').trim();
+    const nmsToken = String(req.body?.nms_token ?? '').trim();
+    if (crmKey && !/^[A-Za-z0-9+/=_.-]{16,200}$/.test(crmKey)) return res.status(400).json({ error: 'La clave del CRM no tiene el formato esperado' });
+    if (nmsToken && !/^[A-Za-z0-9+/=_.-]{16,200}$/.test(nmsToken)) return res.status(400).json({ error: 'El token del NMS no tiene el formato esperado' });
+    await pool.query(
+      `INSERT INTO uisp_connections (tenant_id, base_url, crm_key_enc, nms_token_enc, updated_at)
+       VALUES ($1, $2, $3, $4, now())
+       ON CONFLICT (tenant_id) DO UPDATE SET base_url = $2,
+         crm_key_enc = COALESCE($3, uisp_connections.crm_key_enc),
+         nms_token_enc = COALESCE($4, uisp_connections.nms_token_enc), updated_at = now()`,
+      [t, base, crmKey ? sealSecret(crmKey) : null, nmsToken ? sealSecret(nmsToken) : null]
+    );
+    res.json({ data: { ok: true, base_url: base } });
+  } catch (e) { fail(res, e); }
+});
+
+techsRouter.post('/uisp/test', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    const c = await getUispConn(t);
+    if (!c) return res.status(400).json({ error: 'Primero guarda la dirección y las claves de UISP' });
+    const out = { ...(await testUisp(c)), at: new Date().toISOString() };
+    await pool.query(`UPDATE uisp_connections SET last_test = $2 WHERE tenant_id = $1`, [t, JSON.stringify(out)]);
+    res.json({ data: out });
+  } catch (e) { fail(res, e); }
+});
+
+// ─── Opciones para armar un técnico ────────────────────────────────────
+techsRouter.get('/options', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    const out: any = { organizations: [], plans: [], um_devices: [], errors: [] as string[] };
+    const c = await getUispConn(t);
+    if (c?.crmKey) {
+      await Promise.all([
+        listOrganizations(c).then((o) => { out.organizations = o; }).catch((e) => out.errors.push(`Organizaciones: ${e.message}`)),
+        listInternetPlans(c).then((p) => { out.plans = p; }).catch((e) => out.errors.push(`Planes: ${e.message}`)),
+      ]);
+    } else {
+      out.errors.push('Falta la conexión con UISP: sin ella no se ven organizaciones ni planes');
+    }
+    out.um_devices = await umDevices(t);
+    if (!out.um_devices.length) out.errors.push('No hay ningún router con User Manager detectado (Respaldos y cambios lo detecta una vez al día)');
+    const wanted = String(req.query.um_device_id || out.um_devices[0]?.id || '');
+    if (wanted && out.um_devices.some((d: any) => d.id === wanted)) {
+      try { out.um = { device_id: wanted, ...(await umCatalog(wanted)) }; }
+      catch (e: any) { out.errors.push(`User Manager: ${e.message}`); }
+    }
+    res.json({ data: out });
+  } catch (e) { fail(res, e); }
+});
+
+// ─── Técnicos ──────────────────────────────────────────────────────────
+const PUBLIC_COLS = `id, name, username, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, created_at, last_login_at`;
+
+techsRouter.get('/', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    const { rows } = await pool.query(`SELECT ${PUBLIC_COLS} FROM tech_installers WHERE tenant_id = $1 ORDER BY name`, [t]);
+    res.json({ data: rows });
+  } catch (e) { fail(res, e); }
+});
+
+interface TechInput {
+  name: string; username: string; active: boolean; um_device_id: string | null; um_customer: string | null;
+  ip_ranges: string; crm_org_id: number | null; crm_org_name: string | null; plan_map: { plan_id: number; plan_name: string; profile: string }[];
+}
+
+async function validate(t: string, b: any): Promise<{ ok: true; v: TechInput } | { ok: false; error: string }> {
+  const name = String(b?.name || '').trim().slice(0, 80);
+  if (!name) return { ok: false, error: 'Escribe el nombre del técnico' };
+  const username = String(b?.username || '').trim().toLowerCase();
+  if (!/^[a-z0-9._-]{3,32}$/.test(username)) return { ok: false, error: 'El usuario debe tener de 3 a 32 letras, números, punto, guion o guion bajo' };
+  const umDevice = b?.um_device_id ? String(b.um_device_id) : null;
+  if (umDevice && !(await umDevices(t)).some((d) => d.id === umDevice)) return { ok: false, error: 'Ese router no tiene User Manager en este ISP' };
+  const umCustomer = b?.um_customer ? String(b.um_customer).trim().slice(0, 64) : null;
+  if (umCustomer && !/^[A-Za-z0-9._@-]+$/.test(umCustomer)) return { ok: false, error: 'Customer del User Manager inválido' };
+  const r = parseRanges(String(b?.ip_ranges || ''));
+  if ('error' in r) return { ok: false, error: r.error };
+  const orgId = b?.crm_org_id != null && b.crm_org_id !== '' ? Number(b.crm_org_id) : null;
+  if (orgId !== null && (!Number.isInteger(orgId) || orgId <= 0)) return { ok: false, error: 'Organización inválida' };
+  const map = (Array.isArray(b?.plan_map) ? b.plan_map : [])
+    .map((m: any) => ({ plan_id: Number(m?.plan_id), plan_name: String(m?.plan_name || '').slice(0, 120), profile: String(m?.profile || '').trim().slice(0, 64) }))
+    .filter((m: any) => Number.isInteger(m.plan_id) && m.plan_id > 0 && m.profile);
+  if (map.length > 100) return { ok: false, error: 'Demasiados planes' };
+  return {
+    ok: true,
+    v: { name, username, active: b?.active !== false, um_device_id: umDevice, um_customer: umCustomer, ip_ranges: (r as { text: string }).text,
+      crm_org_id: orgId, crm_org_name: b?.crm_org_name ? String(b.crm_org_name).slice(0, 120) : null, plan_map: map },
+  };
+}
+
+const passOk = (p: string) => p.length >= 8 && p.length <= 72;
+
+techsRouter.post('/', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    const r = await validate(t, req.body);
+    if ('error' in r) return res.status(400).json({ error: r.error });
+    const pass = String(req.body?.password || '');
+    if (!passOk(pass)) return res.status(400).json({ error: 'La contraseña del técnico debe tener al menos 8 caracteres' });
+    const v = (r as { ok: true; v: TechInput }).v;
+    const { rows } = await pool.query(
+      `INSERT INTO tech_installers (tenant_id, name, username, pass_hash, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING ${PUBLIC_COLS}`,
+      [t, v.name, v.username, await bcrypt.hash(pass, 12), v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name, JSON.stringify(v.plan_map)]
+    );
+    res.json({ data: rows[0] });
+  } catch (e: any) {
+    if (e?.code === '23505') return res.status(400).json({ error: 'Ese usuario ya existe: elige otro' });
+    fail(res, e);
+  }
+});
+
+techsRouter.put('/:id', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'Técnico inválido' });
+    const r = await validate(t, req.body);
+    if ('error' in r) return res.status(400).json({ error: r.error });
+    const pass = String(req.body?.password || '');
+    if (pass && !passOk(pass)) return res.status(400).json({ error: 'La contraseña del técnico debe tener al menos 8 caracteres' });
+    const v = (r as { ok: true; v: TechInput }).v;
+    const { rows } = await pool.query(
+      `UPDATE tech_installers SET name=$3, username=$4, active=$5, um_device_id=$6, um_customer=$7, ip_ranges=$8, crm_org_id=$9,
+              crm_org_name=$10, plan_map=$11, pass_hash = COALESCE($12, pass_hash)
+        WHERE id = $1 AND tenant_id = $2 RETURNING ${PUBLIC_COLS}`,
+      [req.params.id, t, v.name, v.username, v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name,
+        JSON.stringify(v.plan_map), pass ? await bcrypt.hash(pass, 12) : null]
+    );
+    if (!rows[0]) return res.status(404).json({ error: 'Técnico no encontrado' });
+    res.json({ data: rows[0] });
+  } catch (e: any) {
+    if (e?.code === '23505') return res.status(400).json({ error: 'Ese usuario ya existe: elige otro' });
+    fail(res, e);
+  }
+});
+
+techsRouter.delete('/:id', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'Técnico inválido' });
+    await pool.query(`DELETE FROM tech_installers WHERE id = $1 AND tenant_id = $2`, [req.params.id, t]);
+    res.json({ data: { ok: true } });
+  } catch (e) { fail(res, e); }
+});

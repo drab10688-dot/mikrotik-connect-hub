@@ -1,0 +1,344 @@
+import { useEffect, useMemo, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { techsApi } from "@/lib/api-client";
+import { Sidebar } from "@/components/dashboard/Sidebar";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { toast } from "sonner";
+import { AlertTriangle, CheckCircle2, HardHat, Link2, Loader2, Pencil, Plus, Save, Trash2, Wifi } from "lucide-react";
+
+const NONE = "__none__";
+
+function UispCard() {
+  const qc = useQueryClient();
+  const { data } = useQuery({ queryKey: ["techs-uisp"], queryFn: () => techsApi.uisp() });
+  const [base, setBase] = useState("");
+  const [crmKey, setCrmKey] = useState("");
+  const [nmsToken, setNmsToken] = useState("");
+  useEffect(() => { if (data) setBase(data.base_url || ""); }, [data]);
+  const save = useMutation({
+    mutationFn: () => techsApi.saveUisp({ base_url: base, crm_key: crmKey || undefined, nms_token: nmsToken || undefined }),
+    onSuccess: () => {
+      toast.success("Conexión con UISP guardada");
+      setCrmKey(""); setNmsToken("");
+      qc.invalidateQueries({ queryKey: ["techs-uisp"] });
+      qc.invalidateQueries({ queryKey: ["techs-options"] });
+    },
+    onError: (e: any) => toast.error(e?.message || "No se pudo guardar"),
+  });
+  const test = useMutation({
+    mutationFn: () => techsApi.testUisp(),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["techs-uisp"] }),
+    onError: (e: any) => toast.error(e?.message || "No se pudo probar"),
+  });
+  const last = test.data || data?.last_test;
+  const okLine = (s?: string) => s?.startsWith("OK");
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-lg"><Link2 className="h-5 w-5 text-primary" /> Conexión con UISP</CardTitle>
+        <CardDescription>
+          Con estas claves Omnisync crea el cliente, el servicio y la antena en tu UISP cuando el técnico registra una instalación.
+          Se guardan cifradas y no se vuelven a mostrar.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-4">
+        <div className="grid gap-4 md:grid-cols-3">
+          <div className="space-y-1.5">
+            <Label>Dirección de tu UISP</Label>
+            <Input value={base} onChange={(e) => setBase(e.target.value)} placeholder="https://uisp.tuempresa.com" />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Clave API del CRM (escritura)</Label>
+            <Input type="password" autoComplete="off" value={crmKey} onChange={(e) => setCrmKey(e.target.value)}
+              placeholder={data?.has_crm_key ? "Guardada · vacío = no cambiar" : "Pega la clave"} />
+          </div>
+          <div className="space-y-1.5">
+            <Label>Token del NMS</Label>
+            <Input type="password" autoComplete="off" value={nmsToken} onChange={(e) => setNmsToken(e.target.value)}
+              placeholder={data?.has_nms_token ? "Guardado · vacío = no cambiar" : "Pega el token"} />
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button onClick={() => save.mutate()} disabled={save.isPending || !base.trim()}>
+            {save.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />} Guardar
+          </Button>
+          <Button variant="outline" onClick={() => test.mutate()} disabled={test.isPending || !data?.base_url}>
+            {test.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Wifi className="mr-2 h-4 w-4" />} Probar conexión
+          </Button>
+        </div>
+        {last && (
+          <div className="space-y-1 rounded-md border p-3 text-sm">
+            {(["crm", "nms"] as const).map((k) => (
+              <div key={k} className="flex items-start gap-2">
+                {okLine(last[k]) ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" /> : <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />}
+                <span><b>{k.toUpperCase()}:</b> {last[k]}</span>
+              </div>
+            ))}
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+type PlanRow = { plan_id: number; plan_name: string; profile: string };
+
+function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [f, setF] = useState<any>({});
+  const [umDevice, setUmDevice] = useState<string>("");
+  useEffect(() => {
+    if (!open) return;
+    setF({
+      name: tech?.name || "", username: tech?.username || "", password: "", active: tech?.active ?? true,
+      um_customer: tech?.um_customer || "", ip_ranges: tech?.ip_ranges || "",
+      crm_org_id: tech?.crm_org_id ?? null, crm_org_name: tech?.crm_org_name || "",
+      plan_map: (tech?.plan_map || []) as PlanRow[],
+    });
+    setUmDevice(tech?.um_device_id || "");
+  }, [open, tech]);
+  const { data: opt, isLoading } = useQuery({
+    queryKey: ["techs-options", umDevice],
+    queryFn: () => techsApi.options(umDevice || undefined),
+    enabled: open,
+  });
+  useEffect(() => { if (opt?.um?.device_id && !umDevice) setUmDevice(opt.um.device_id); }, [opt, umDevice]);
+
+  const customer = opt?.um?.customers?.find((c: any) => c.login === f.um_customer);
+  const profileOptions: { name: string; own: boolean }[] = useMemo(() => {
+    const all: { name: string; owner: string }[] = opt?.um?.profiles || [];
+    const own = all.filter((p) => p.owner === f.um_customer).map((p) => ({ name: p.name, own: true }));
+    const rest = all.filter((p) => p.owner !== f.um_customer).map((p) => ({ name: p.name, own: false }));
+    return [...own, ...rest.filter((p) => !own.some((o) => o.name === p.name))];
+  }, [opt, f.um_customer]);
+  const plans: any[] = (opt?.plans || []).filter((p: any) => !f.crm_org_id || p.organizationId == null || p.organizationId === f.crm_org_id);
+  const profileOf = (planId: number) => (f.plan_map as PlanRow[] | undefined)?.find((m) => m.plan_id === planId)?.profile || "";
+  const setProfile = (plan: any, profile: string) => {
+    const rest = (f.plan_map as PlanRow[]).filter((m) => m.plan_id !== plan.id);
+    setF({ ...f, plan_map: profile ? [...rest, { plan_id: plan.id, plan_name: plan.name, profile }] : rest });
+  };
+  const pickCustomer = (login: string) => {
+    const c = opt?.um?.customers?.find((x: any) => x.login === login);
+    const suggested = (c?.nets || []).filter((n: any) => n.count >= 3).map((n: any) => `${n.net}.0/24`).join(", ");
+    setF({ ...f, um_customer: login, ip_ranges: f.ip_ranges || suggested });
+  };
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body = { ...f, um_device_id: umDevice || null };
+      return tech ? techsApi.update(tech.id, body) : techsApi.create(body);
+    },
+    onSuccess: () => {
+      toast.success(tech ? "Técnico actualizado" : "Técnico creado");
+      qc.invalidateQueries({ queryKey: ["techs"] });
+      onClose();
+    },
+    onError: (e: any) => toast.error(e?.message || "No se pudo guardar"),
+  });
+
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+        <DialogHeader>
+          <DialogTitle>{tech ? `Editar a ${tech.name}` : "Nuevo técnico"}</DialogTitle>
+          <DialogDescription>
+            El técnico entra con este usuario a la app Omnisync Técnico. Sus clientes se crean en su customer del User Manager, con IP de
+            sus rangos y en su organización del CRM.
+          </DialogDescription>
+        </DialogHeader>
+
+        {opt?.errors?.length > 0 && (
+          <div className="space-y-1 rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-xs text-amber-700 dark:text-amber-400">
+            {opt.errors.map((e: string, i: number) => <div key={i} className="flex gap-2"><AlertTriangle className="h-4 w-4 shrink-0" /> {e}</div>)}
+          </div>
+        )}
+
+        <div className="grid gap-4 md:grid-cols-2">
+          <div className="space-y-1.5"><Label>Nombre</Label><Input value={f.name || ""} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
+          <div className="space-y-1.5"><Label>Usuario para la app</Label>
+            <Input value={f.username || ""} onChange={(e) => setF({ ...f, username: e.target.value.toLowerCase() })} placeholder="ej. tecnico.loma" /></div>
+          <div className="space-y-1.5"><Label>{tech ? "Nueva contraseña (vacío = no cambiar)" : "Contraseña"}</Label>
+            <Input type="password" autoComplete="new-password" value={f.password || ""} onChange={(e) => setF({ ...f, password: e.target.value })} /></div>
+          <div className="flex items-end gap-2 pb-2"><Switch checked={!!f.active} onCheckedChange={(v) => setF({ ...f, active: v })} /> <span className="text-sm">Activo</span></div>
+        </div>
+
+        <div className="space-y-3 rounded-md border p-3">
+          <div className="text-sm font-semibold">User Manager</div>
+          <div className="grid gap-4 md:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>Router con User Manager</Label>
+              <Select value={umDevice || NONE} onValueChange={(v) => setUmDevice(v === NONE ? "" : v)}>
+                <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
+                <SelectContent>
+                  {(opt?.um_devices || []).map((d: any) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
+                  {!opt?.um_devices?.length && <SelectItem value={NONE} disabled>Ninguno detectado</SelectItem>}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Customer del técnico</Label>
+              <Select value={f.um_customer || NONE} onValueChange={(v) => pickCustomer(v === NONE ? "" : v)}>
+                <SelectTrigger><SelectValue placeholder={isLoading ? "Cargando…" : "Elegir"} /></SelectTrigger>
+                <SelectContent>
+                  {(opt?.um?.customers || []).map((c: any) => (
+                    <SelectItem key={c.login} value={c.login}>{c.login} · {c.users} usuarios</SelectItem>
+                  ))}
+                  {f.um_customer && !customer && <SelectItem value={f.um_customer}>{f.um_customer}</SelectItem>}
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Rangos de IP de sus clientes</Label>
+            <Input value={f.ip_ranges || ""} onChange={(e) => setF({ ...f, ip_ranges: e.target.value })} placeholder="192.168.90.0/24, 192.168.91.0/24" />
+            {customer?.nets?.length > 0 && (
+              <p className="text-xs text-muted-foreground">
+                Hoy usa: {customer.nets.map((n: any) => `${n.net}.x (${n.count})`).join(", ")}. Omnisync da la siguiente IP libre revisando todo el User Manager.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="space-y-3 rounded-md border p-3">
+          <div className="text-sm font-semibold">CRM</div>
+          <div className="space-y-1.5">
+            <Label>Organización</Label>
+            <Select value={f.crm_org_id ? String(f.crm_org_id) : NONE}
+              onValueChange={(v) => {
+                const o = (opt?.organizations || []).find((x: any) => String(x.id) === v);
+                setF({ ...f, crm_org_id: o ? o.id : null, crm_org_name: o?.name || "" });
+              }}>
+              <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
+              <SelectContent>
+                {(opt?.organizations || []).map((o: any) => <SelectItem key={o.id} value={String(o.id)}>{o.name}</SelectItem>)}
+                {f.crm_org_id && !(opt?.organizations || []).some((o: any) => o.id === f.crm_org_id) && (
+                  <SelectItem value={String(f.crm_org_id)}>{f.crm_org_name || `#${f.crm_org_id}`}</SelectItem>
+                )}
+              </SelectContent>
+            </Select>
+          </div>
+          <div className="space-y-1.5">
+            <Label>Planes que puede vender y su perfil en el User Manager</Label>
+            {!plans.length && <p className="text-xs text-muted-foreground">Sin planes: revisa la conexión con UISP.</p>}
+            <div className="divide-y rounded-md border">
+              {plans.map((p: any) => (
+                <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 p-2 text-sm">
+                  <div>
+                    <div className="font-medium">{p.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {p.download ? `${p.download}/${p.upload ?? "?"} Mbps` : ""}{p.price != null ? ` · $${Number(p.price).toLocaleString("es-CO")}` : ""}
+                    </div>
+                  </div>
+                  <Select value={profileOf(p.id) || NONE} onValueChange={(v) => setProfile(p, v === NONE ? "" : v)}>
+                    <SelectTrigger className="w-56"><SelectValue placeholder="No lo vende" /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={NONE}>No lo vende</SelectItem>
+                      {profileOptions.map((o) => <SelectItem key={o.name} value={o.name}>{o.name}{o.own ? "" : " (de otro customer)"}</SelectItem>)}
+                    </SelectContent>
+                  </Select>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>Cancelar</Button>
+          <Button onClick={() => save.mutate()} disabled={save.isPending}>
+            {save.isPending ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <Save className="mr-2 h-4 w-4" />} Guardar
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function Techs() {
+  const qc = useQueryClient();
+  const [editing, setEditing] = useState<any | null>(null);
+  const [open, setOpen] = useState(false);
+  const { data: techs = [], isLoading } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list() });
+  const del = useMutation({
+    mutationFn: (id: string) => techsApi.remove(id),
+    onSuccess: () => { toast.success("Técnico eliminado"); qc.invalidateQueries({ queryKey: ["techs"] }); },
+    onError: (e: any) => toast.error(e?.message || "No se pudo eliminar"),
+  });
+
+  return (
+    <div className="min-h-screen bg-background">
+      <Sidebar />
+      <div className="space-y-6 p-4 md:ml-64 md:p-8">
+        <header className="space-y-1">
+          <h1 className="flex items-center gap-2 text-2xl font-bold"><HardHat className="h-6 w-6 text-primary" /> Técnicos</h1>
+          <p className="text-sm text-muted-foreground">
+            Quién registra clientes desde la app Omnisync Técnico: su customer del User Manager, sus rangos de IP, su organización del CRM y
+            qué perfil corresponde a cada plan.
+          </p>
+        </header>
+
+        <UispCard />
+
+        <Card>
+          <CardHeader className="flex-row items-start justify-between gap-4">
+            <div>
+              <CardTitle className="text-lg">Técnicos</CardTitle>
+              <CardDescription>{techs.length} configurado{techs.length === 1 ? "" : "s"}</CardDescription>
+            </div>
+            <Button onClick={() => { setEditing(null); setOpen(true); }}><Plus className="mr-2 h-4 w-4" /> Nuevo técnico</Button>
+          </CardHeader>
+          <CardContent className="p-0">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b bg-muted/40 text-left text-xs text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2">Técnico</th>
+                    <th className="px-3 py-2">User Manager</th>
+                    <th className="px-3 py-2">Rangos de IP</th>
+                    <th className="px-3 py-2">Organización</th>
+                    <th className="px-3 py-2">Planes</th>
+                    <th className="px-3 py-2"></th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {techs.map((t: any) => (
+                    <tr key={t.id}>
+                      <td className="px-3 py-2">
+                        <div className="flex items-center gap-2 font-medium">{t.name} {!t.active && <Badge variant="secondary">inactivo</Badge>}</div>
+                        <div className="font-mono text-xs text-muted-foreground">{t.username}</div>
+                      </td>
+                      <td className="px-3 py-2">{t.um_customer || <span className="text-amber-600">sin customer</span>}</td>
+                      <td className="px-3 py-2 font-mono text-xs">{t.ip_ranges || <span className="font-sans text-amber-600">sin rangos</span>}</td>
+                      <td className="px-3 py-2">{t.crm_org_name || <span className="text-amber-600">sin organización</span>}</td>
+                      <td className="px-3 py-2 tabular-nums">{(t.plan_map || []).length}</td>
+                      <td className="px-3 py-2 text-right">
+                        <div className="flex justify-end gap-1">
+                          <Button size="icon" variant="ghost" onClick={() => { setEditing(t); setOpen(true); }} title="Editar"><Pencil className="h-4 w-4" /></Button>
+                          <Button size="icon" variant="ghost" title="Eliminar"
+                            onClick={() => { if (window.confirm(`¿Eliminar al técnico ${t.name}? Sus clientes ya creados no se tocan.`)) del.mutate(t.id); }}>
+                            <Trash2 className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {!isLoading && !techs.length && (
+                    <tr><td colSpan={6} className="px-3 py-8 text-center text-muted-foreground">Todavía no hay técnicos.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+      <TechDialog open={open} tech={editing} onClose={() => setOpen(false)} />
+    </div>
+  );
+}

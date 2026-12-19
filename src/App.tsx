@@ -20,6 +20,7 @@ import IspAcs from "./pages/IspAcs";
 import Network from "./pages/Network";
 import Assist from "./pages/Assist";
 import InstallKits from "./pages/InstallKits";
+import Techs from "./pages/Techs";
 import KitLanding from "./pages/KitLanding";
 import PppoeUsers from "./pages/PppoeUsers";
 import Topology from "./pages/Topology";
@@ -60,6 +61,7 @@ const App = () => (
           <Route path="/monitor" element={<ProtectedRoute module="mikrotik" section="mikrotik"><NetMonitor /></ProtectedRoute>} />
           <Route path="/kit/:code" element={<KitLanding />} />
           <Route path="/kits" element={<ProtectedRoute module="mikrotik" section="red"><InstallKits /></ProtectedRoute>} />
+          <Route path="/tecnicos" element={<ProtectedRoute requireAdmin><Techs /></ProtectedRoute>} />
           <Route path="/asistencia" element={<ProtectedRoute module="mikrotik" section="red"><Assist /></ProtectedRoute>} />
           <Route path="/config-routers" element={<ProtectedRoute module="mikrotik" section="mikrotik"><RouterConfig /></ProtectedRoute>} />
           <Route path="/whatsapp" element={<ProtectedRoute module="whatsapp" section="whatsapp"><WhatsApp /></ProtectedRoute>} />

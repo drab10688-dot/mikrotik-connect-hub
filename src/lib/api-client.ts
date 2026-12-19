@@ -474,6 +474,18 @@ export const monitorApi = {
 };
 
 // ─── Respaldos de configuración y cambios de los MikroTik ───────────
+export const techsApi = {
+  uisp: async () => unwrapData<any>(await apiGet<any>('/techs/uisp')),
+  saveUisp: async (data: { base_url: string; crm_key?: string; nms_token?: string }) => unwrapData<any>(await apiPut<any>('/techs/uisp', data)),
+  testUisp: async () => unwrapData<any>(await apiPost<any>('/techs/uisp/test', {})),
+  options: async (umDeviceId?: string) =>
+    unwrapData<any>(await apiGet<any>(`/techs/options${umDeviceId ? `?um_device_id=${encodeURIComponent(umDeviceId)}` : ''}`)),
+  list: async () => unwrapArray<any>(await apiGet<any>('/techs')),
+  create: async (data: any) => unwrapData<any>(await apiPost<any>('/techs', data)),
+  update: async (id: string, data: any) => unwrapData<any>(await apiPut<any>(`/techs/${id}`, data)),
+  remove: async (id: string) => unwrapData<any>(await apiDelete<any>(`/techs/${id}`)),
+};
+
 export const installApi = {
   settings: async () => unwrapData<any>(await apiGet<any>('/install/settings')),
   saveSettings: async (d: any) => unwrapData<any>(await apiPut<any>('/install/settings', d)),

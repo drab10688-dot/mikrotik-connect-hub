@@ -695,6 +695,32 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        last_unchanged BOOLEAN,
        dirty_since TIMESTAMPTZ
      )`,
+    // ─── Registro de clientes por técnicos (lib/uisp.ts, routes/techs.ts) ───
+    `CREATE TABLE IF NOT EXISTS uisp_connections (
+       tenant_id UUID PRIMARY KEY,
+       base_url TEXT NOT NULL,
+       crm_key_enc TEXT,
+       nms_token_enc TEXT,
+       last_test JSONB,
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE TABLE IF NOT EXISTS tech_installers (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       tenant_id UUID NOT NULL,
+       name TEXT NOT NULL,
+       username TEXT NOT NULL,
+       pass_hash TEXT NOT NULL,
+       active BOOLEAN NOT NULL DEFAULT true,
+       um_device_id UUID REFERENCES mikrotik_devices(id) ON DELETE SET NULL,
+       um_customer TEXT,
+       ip_ranges TEXT NOT NULL DEFAULT '',
+       crm_org_id INTEGER,
+       crm_org_name TEXT,
+       plan_map JSONB NOT NULL DEFAULT '[]',
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       last_login_at TIMESTAMPTZ
+     )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS tech_installers_user ON tech_installers (lower(username))`,
     // ─── Respaldos del User Manager v6 (lib/um-backup.ts) ───
     `CREATE TABLE IF NOT EXISTS um_backups (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

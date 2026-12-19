@@ -30,6 +30,7 @@ import { routerConfigRouter } from './routes/router-config';
 import { assistRouter, assistPublicRouter, assistGateway } from './routes/assist';
 import { sweepAssist } from './lib/assist';
 import { installRouter, installPublicRouter } from './routes/install';
+import { techsRouter } from './routes/techs';
 import { runRouterBackups, runChangeWatch } from './lib/router-config';
 import { runUmBackups } from './lib/um-backup';
 import { ensureIspSchema } from './lib/ensure-isp-schema';
@@ -111,6 +112,8 @@ app.use('/api/router-config', authMiddleware, requireSection('mikrotik', 'view')
 app.use('/api/assist', authMiddleware, requireSection('red', 'edit'), assistRouter);
 // Kits y sectores de autoinstalación
 app.use('/api/install', authMiddleware, requireSection('red', 'edit'), installRouter);
+// Técnicos que registran clientes (app Omnisync Técnico) y conexión con UISP: solo administradores
+app.use('/api/techs', authMiddleware, requireRole('super_admin', 'admin'), techsRouter);
 app.use('/api/vpn', authMiddleware, requireSection('vpn'), vpnRouter);
 // Servidor de correo (SMTP) y copias de seguridad por ISP / del sistema
 app.use('/api/mail', authMiddleware, requireRole('super_admin', 'admin'), mailRouter);
