@@ -119,7 +119,7 @@ export async function listOrganizations(c: UispConn): Promise<{ id: number; name
 export interface CrmPlan { id: number; name: string; organizationId: number | null; download: number | null; upload: number | null; price: number | null }
 
 export async function listInternetPlans(c: UispConn): Promise<CrmPlan[]> {
-  const rows = await crm(c, 'GET', '/service-plans?servicePlanType=Internet');
+  const rows = await crm(c, 'GET', '/service-plans?servicePlanType=internet');
   return (Array.isArray(rows) ? rows : [])
     .filter((p: any) => !p.archived)
     .map((p: any) => ({
