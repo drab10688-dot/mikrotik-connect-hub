@@ -13,6 +13,8 @@ export interface UmCustomer {
   login: string;
   users: number;
   profiles: string[];
+  /** Perfiles que usan sus usuarios (aunque sean de otro customer), del más usado al menos. */
+  used: { name: string; count: number }[];
   /** Redes /24 usadas por sus usuarios con IP fija: "192.168.90" → cantidad */
   nets: { net: string; count: number }[];
 }
@@ -27,12 +29,19 @@ export async function umCatalog(deviceId: string): Promise<UmCatalog> {
     run('/rest/tool/user-manager/user', 'GET', undefined, 90_000),
   ]);
   const by = new Map<string, UmCustomer>();
-  for (const c of customers) by.set(v(c.login), { login: v(c.login), users: 0, profiles: [], nets: [] });
+  for (const c of customers) by.set(v(c.login), { login: v(c.login), users: 0, profiles: [], used: [], nets: [] });
   const nets = new Map<string, Map<string, number>>();
+  const usedBy = new Map<string, Map<string, number>>();
   for (const u of users) {
     const c = by.get(v(u.customer));
     if (!c) continue;
     c.users++;
+    const prof = v(u['actual-profile']);
+    if (prof) {
+      if (!usedBy.has(c.login)) usedBy.set(c.login, new Map());
+      const um = usedBy.get(c.login)!;
+      um.set(prof, (um.get(prof) || 0) + 1);
+    }
     const ip = v(u['ip-address']);
     if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip) || ip === '0.0.0.0') continue;
     const n = ip.split('.').slice(0, 3).join('.');
@@ -42,6 +51,7 @@ export async function umCatalog(deviceId: string): Promise<UmCatalog> {
   }
   for (const p of profiles) by.get(v(p.owner))?.profiles.push(v(p.name));
   for (const c of by.values()) {
+    c.used = [...(usedBy.get(c.login)?.entries() || [])].map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count);
     c.nets = [...(nets.get(c.login)?.entries() || [])].map(([net, count]) => ({ net, count })).sort((a, b) => b.count - a.count);
   }
   return {

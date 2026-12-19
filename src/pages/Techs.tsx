@@ -113,12 +113,18 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
   useEffect(() => { if (opt?.um?.device_id && !umDevice) setUmDevice(opt.um.device_id); }, [opt, umDevice]);
 
   const customer = opt?.um?.customers?.find((c: any) => c.login === f.um_customer);
+  // Solo los perfiles del customer: los suyos y los que ya usan sus usuarios (Danilo_Diaz usa los SRN de surandes)
   const profileOptions: { name: string; own: boolean }[] = useMemo(() => {
     const all: { name: string; owner: string }[] = opt?.um?.profiles || [];
-    const own = all.filter((p) => p.owner === f.um_customer).map((p) => ({ name: p.name, own: true }));
-    const rest = all.filter((p) => p.owner !== f.um_customer).map((p) => ({ name: p.name, own: false }));
-    return [...own, ...rest.filter((p) => !own.some((o) => o.name === p.name))];
-  }, [opt, f.um_customer]);
+    const out: { name: string; own: boolean }[] = all.filter((p) => p.owner === f.um_customer).map((p) => ({ name: p.name, own: true }));
+    for (const u of (customer?.used || []) as { name: string }[]) {
+      if (!out.some((o) => o.name === u.name) && all.some((p) => p.name === u.name)) out.push({ name: u.name, own: false });
+    }
+    for (const m of (f.plan_map as PlanRow[] | undefined) || []) {
+      if (m.profile && !out.some((o) => o.name === m.profile)) out.push({ name: m.profile, own: false });
+    }
+    return out;
+  }, [opt, f.um_customer, customer, f.plan_map]);
   const plans: any[] = (opt?.plans || []).filter((p: any) => !f.crm_org_id || p.organizationId == null || p.organizationId === f.crm_org_id);
   const profileOf = (planId: number) => (f.plan_map as PlanRow[] | undefined)?.find((m) => m.plan_id === planId)?.profile || "";
   const setProfile = (plan: any, profile: string) => {
@@ -241,7 +247,7 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
                     <SelectTrigger className="w-56"><SelectValue placeholder="No lo vende" /></SelectTrigger>
                     <SelectContent>
                       <SelectItem value={NONE}>No lo vende</SelectItem>
-                      {profileOptions.map((o) => <SelectItem key={o.name} value={o.name}>{o.name}{o.own ? "" : " (de otro customer)"}</SelectItem>)}
+                      {profileOptions.map((o) => <SelectItem key={o.name} value={o.name}>{o.name}{o.own ? "" : " (lo usan sus clientes)"}</SelectItem>)}
                     </SelectContent>
                   </Select>
                 </div>
