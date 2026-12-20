@@ -25,6 +25,22 @@ function sh(script: string): Promise<string> {
 const esc = (v: string) => v.replace(/[^a-zA-Z0-9_.@-]/g, '');
 const escNet = (v: string) => v.replace(/[^0-9a-fA-F:.,/ ]/g, '');
 
+/** Interfaz PPP del túnel (vacío si ese router no está conectado). */
+export async function tunnelIfc(tunnelIp: string): Promise<string> {
+  const peer = esc(tunnelIp);
+  if (!peer) return '';
+  return (await sh(`ip -o -4 addr show | grep -F "peer ${peer}/" | head -1 | awk '{print $2}'`)).trim();
+}
+
+/** ¿Responde esa IP saliendo por el túnel indicado? (para redes repetidas en varios routers) */
+export async function pingVia(tunnelIp: string, targetIp: string): Promise<boolean> {
+  const ifc = await tunnelIfc(tunnelIp);
+  const target = esc(targetIp);
+  if (!ifc || !target || target !== targetIp) return false;
+  const out = await sh(`ping -I '${esc(ifc)}' -c 2 -W 2 '${target}' >/dev/null 2>&1 && echo ok || true`);
+  return out.trim() === 'ok';
+}
+
 /**
  * Crea/actualiza la cuenta L2TP (chap-secrets) con IP fija de túnel.
  * Además registra las redes de ONUs del peer para que el hook ip-up

@@ -55,16 +55,29 @@ const unpinScript = (ip: string) =>
  */
 function pinScript(ip: string, pins: NetworkPin[]): string {
   const lines: string[] = [unpinScript(ip)];
+  // Una red puede estar en varios routers del mismo ISP (p. ej. el router viejo y su
+  // reemplazo): se fija al PRIMER túnel que esté conectado en este momento; si ninguno
+  // lo está, al primero (queda "unreachable" hasta que conecte).
+  const byNet = new Map<string, string[]>();
   for (const pin of pins) {
     const peer = safeIp(pin.tunnelIp);
     const n = Number(peer.split('.')[3]);
     if (!peer || !(n >= 1 && n <= 254)) continue;
-    const table = 31000 + n;
+    const list = byNet.get(pin.cidr.text) || [];
+    if (!list.includes(peer)) list.push(peer);
+    byNet.set(pin.cidr.text, list);
+  }
+  for (const [cidr, peers] of byNet) {
+    const first = 31000 + Number(peers[0].split('.')[3]);
+    const tries = peers.map((peer) => {
+      const table = 31000 + Number(peer.split('.')[3]);
+      return `[ -z "$T" ] && IFC=$(ip -o -4 addr show | grep -F "peer ${peer}/" | head -1 | awk '{print $2}') && [ -n "$IFC" ] && ` +
+        `ip route replace default dev "$IFC" table ${table} 2>/dev/null && T=${table}`;
+    });
     lines.push(
-      `IFC=$(ip -o -4 addr show | grep -F "peer ${peer}/" | head -1 | awk '{print $2}'); ` +
-        `[ -n "$IFC" ] && ip route replace default dev "$IFC" table ${table} 2>/dev/null; ` +
-        `ip route replace unreachable default metric 4294967295 table ${table} 2>/dev/null; ` +
-        `ip rule add pref ${PIN_PREF} from '${ip}/32' to '${pin.cidr.text}' table ${table} || exit 1`,
+      `T=''; ${tries.join('; ')}; [ -z "$T" ] && T=${first}; ` +
+        `ip route replace unreachable default metric 4294967295 table $T 2>/dev/null; ` +
+        `ip rule add pref ${PIN_PREF} from '${ip}/32' to '${cidr}' table $T || exit 1`,
     );
   }
   return lines.join('; ');

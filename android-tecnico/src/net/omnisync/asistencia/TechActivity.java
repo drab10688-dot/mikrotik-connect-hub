@@ -73,6 +73,8 @@ public class TechActivity extends Activity implements LocationListener {
     // Datos del registro en curso
     private final JSONObject client = new JSONObject();
     private int planId = -1;
+    private Integer orgId = null;       // organización del CRM escogida (null = la única o ninguna)
+    private JSONArray orgPlans = null;  // planes de esa organización
     private String planName = "";
     private final Map<String, String> photos = new HashMap<>();
     private String pendingKind;
@@ -317,8 +319,12 @@ public class TechActivity extends Activity implements LocationListener {
             TextView w = para("⚠️ Al administrador le falta configurarte: " + sb + ". Hasta entonces no puedes registrar clientes.");
             w.setTextColor(Color.parseColor("#8a5300"));
         }
-        button("Registrar cliente nuevo", true, v -> { resetDraft(); form(null); });
-        if (me.optBoolean("can_payments")) button("💵 Registrar pago", true, v -> payFind(null));
+        button("Registrar cliente nuevo", true, v -> { resetDraft(); pickOrg(false); });
+        if (me.optBoolean("can_kits")) button("📦 Crear kit para un cliente", false, v -> { resetDraft(); pickOrg(true); });
+        if (me.optBoolean("can_payments")) {
+            button("💵 Registrar pago", true, v -> payFind(null));
+            button("📊 Mis pagos", false, v -> myPayments(null));
+        }
         final TextView list = text("Tus últimos registros", 17, true, DARK);
         final LinearLayout items = new LinearLayout(this);
         items.setOrientation(LinearLayout.VERTICAL);
@@ -357,6 +363,7 @@ public class TechActivity extends Activity implements LocationListener {
                 final JSONObject r = Net.tech("GET", "/me", null, token, 20000);
                 prefs.edit().putString("me", r.toString()).apply();
                 final boolean changed = r.optBoolean("can_payments") != me.optBoolean("can_payments")
+                        || r.optBoolean("can_kits") != me.optBoolean("can_kits")
                         || !r.optString("name").equals(me.optString("name"));
                 ui.post(() -> { me = r; if (changed && box.getChildCount() > 0) home(); });
             } catch (Net.ApiError e) {
@@ -379,7 +386,7 @@ public class TechActivity extends Activity implements LocationListener {
             JSONArray n = client.names();
             for (int i = 0; n != null && i < n.length(); i++) client.remove(n.optString(i));
         } catch (Exception ignored) { }
-        planId = -1; planName = ""; photos.clear();
+        planId = -1; planName = ""; photos.clear(); orgId = null; orgPlans = null;
         if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).close();
         antenna = null; brand = null; model = null; sectorName = null; macs.clear(); signal = null; linked = false;
         regId = null; ref = null; pppUser = null; pppPass = null;
@@ -398,7 +405,7 @@ public class TechActivity extends Activity implements LocationListener {
         final EditText city = field("Municipio", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("city", null));
         text("Plan", 17, true, DARK);
         final RadioGroup rg = new RadioGroup(this);
-        JSONArray plans = me.optJSONArray("plans");
+        JSONArray plans = orgPlans != null ? orgPlans : me.optJSONArray("plans");
         for (int i = 0; plans != null && i < plans.length(); i++) {
             JSONObject p = plans.optJSONObject(i);
             RadioButton rb = new RadioButton(this);
@@ -435,6 +442,126 @@ public class TechActivity extends Activity implements LocationListener {
             photosScreen();
         });
         button("Cancelar", false, v -> home());
+    }
+
+    // ── Organización (si el técnico instala en varias) ──
+    private void pickOrg(final boolean kit) {
+        JSONArray orgs = me.optJSONArray("orgs");
+        if (orgs == null || orgs.length() <= 1) {
+            JSONObject o = orgs != null && orgs.length() == 1 ? orgs.optJSONObject(0) : null;
+            orgId = o != null && !o.isNull("id") ? o.optInt("id") : null;
+            orgPlans = o != null ? o.optJSONArray("plans") : null;
+            if (kit) kitForm(null); else form(null);
+            return;
+        }
+        screen(0, "¿Para qué empresa?");
+        para("Escoge dónde va a quedar el cliente. Cada una tiene sus planes.");
+        for (int i = 0; i < orgs.length(); i++) {
+            final JSONObject o = orgs.optJSONObject(i);
+            button(o.optString("name"), true, v -> {
+                orgId = o.isNull("id") ? null : o.optInt("id");
+                orgPlans = o.optJSONArray("plans");
+                if (kit) kitForm(null); else form(null);
+            });
+        }
+        button("Cancelar", false, v -> home());
+    }
+
+    // ── Kit para que el cliente instale solo ──
+    private void kitForm(String err) {
+        screen(0, "Kit para un cliente");
+        para("Se crea el cliente con su plan y te doy un código. El cliente instala la antena con la app y el código; "
+                + "al conectar se registra la antena sola.");
+        final EditText first = field("Nombres", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("first_name", null));
+        final EditText last = field("Apellidos", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("last_name", null));
+        final EditText ced = field("Cédula", InputType.TYPE_CLASS_NUMBER, client.optString("cedula", null));
+        final EditText phone = field("Celular (WhatsApp)", InputType.TYPE_CLASS_PHONE, client.optString("phone", null));
+        final EditText mail = field("Correo (opcional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, client.optString("email", null));
+        final EditText addr = field("Dirección o vereda", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, client.optString("address", null));
+        final EditText city = field("Municipio", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("city", null));
+        text("Plan", 17, true, DARK);
+        final RadioGroup rg = new RadioGroup(this);
+        JSONArray plans = orgPlans != null ? orgPlans : me.optJSONArray("plans");
+        for (int i = 0; plans != null && i < plans.length(); i++) {
+            JSONObject p = plans.optJSONObject(i);
+            RadioButton rb = new RadioButton(this);
+            String extra = !p.isNull("price") ? "  ·  $" + String.format(Locale.ROOT, "%,.0f", p.optDouble("price")).replace(',', '.') : "";
+            rb.setText(p.optString("name") + extra);
+            rb.setTextSize(16);
+            rb.setId(p.optInt("id"));
+            rg.addView(rb);
+        }
+        box.addView(rg);
+        text("Antena del kit", 17, true, DARK);
+        final RadioGroup br = new RadioGroup(this);
+        RadioButton ub = new RadioButton(this); ub.setText("Ubiquiti"); ub.setTextSize(16); ub.setId(1); ub.setChecked(true); br.addView(ub);
+        RadioButton mk = new RadioButton(this); mk.setText("MikroTik"); mk.setTextSize(16); mk.setId(2); br.addView(mk);
+        box.addView(br);
+        final TextView msg = para("");
+        if (err != null) error(msg, err);
+        final Button[] go = new Button[1];
+        go[0] = button("Crear kit", true, v -> {
+            try {
+                client.put("first_name", first.getText().toString().trim());
+                client.put("last_name", last.getText().toString().trim());
+                client.put("cedula", ced.getText().toString().replaceAll("[^0-9]", ""));
+                client.put("phone", phone.getText().toString().trim());
+                client.put("email", mail.getText().toString().trim());
+                client.put("address", addr.getText().toString().trim());
+                client.put("city", city.getText().toString().trim());
+            } catch (Exception ignored) { }
+            if (client.optString("first_name").isEmpty() || client.optString("last_name").isEmpty()) { error(msg, "Faltan nombres y apellidos"); return; }
+            if (client.optString("cedula").length() < 5) { error(msg, "Revisa la cédula"); return; }
+            if (client.optString("phone").replaceAll("[^0-9]", "").length() < 7) { error(msg, "Revisa el celular"); return; }
+            if (client.optString("address").isEmpty()) { error(msg, "Falta la dirección (sirve si hay que recoger el equipo)"); return; }
+            final int sel = rg.getCheckedRadioButtonId();
+            if (sel == -1) { error(msg, "Escoge el plan"); return; }
+            final String brandSel = br.getCheckedRadioButtonId() == 2 ? "mikrotik" : "ubiquiti";
+            go[0].setEnabled(false);
+            msg.setTextColor(Color.DKGRAY);
+            msg.setText("Creando… (hasta 1 minuto)");
+            bg(() -> {
+                try {
+                    JSONObject b = new JSONObject().put("client", client).put("plan_id", sel).put("brand", brandSel);
+                    if (orgId != null) b.put("org_id", orgId);
+                    final JSONObject r = Net.tech("POST", "/kits", b, token, 120000);
+                    ui.post(() -> kitDone(r));
+                } catch (Exception e) {
+                    final String m = e.getMessage();
+                    ui.post(() -> { go[0].setEnabled(true); error(msg, m != null ? m : "No se pudo crear el kit"); });
+                }
+            });
+        });
+        button("Cancelar", false, v -> home());
+    }
+
+    private String kitText(JSONObject r) {
+        String code = r.optString("code");
+        return "Hola " + r.optString("client") + ", este es el código para instalar tu internet"
+                + (r.optString("isp").isEmpty() ? "" : " de " + r.optString("isp")) + ": *" + code + "*\n\n"
+                + "1. Descarga la app: " + Net.SERVER + "/descargas/cambio-clave-wifi.apk\n"
+                + "2. Abre \"Instalar mi antena\" y escribe el código, o abre: " + Net.SERVER + "/kit/" + code + "\n"
+                + "3. La app te pide la ubicación (enciende el GPS) y te guía para apuntar la antena.";
+    }
+
+    private void kitDone(final JSONObject r) {
+        screen(0, r.optBoolean("ok") ? "Kit creado ✅" : "Kit creado");
+        para("Código del kit para " + r.optString("client") + ":");
+        TextView c = text(r.optString("code"), 34, true, DARK);
+        c.setGravity(Gravity.CENTER);
+        c.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        c.setTextIsSelectable(true);
+        para(r.optBoolean("ok") ? "Entrégale la antena y mándale este código. Cuando instale y conecte, te llega el aviso."
+                : "El código ya sirve, pero el administrador debe revisar algo del registro (ref. " + r.optString("ref") + ").");
+        final String text = kitText(r);
+        final String ph = r.optString("phone").replaceAll("[^0-9]", "");
+        final String wa = ph.length() == 10 && ph.startsWith("3") ? "57" + ph : ph;
+        if (!wa.isEmpty()) button("Enviar al cliente por WhatsApp", true, v -> {
+            try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/" + wa + "?text=" + Uri.encode(text)))); }
+            catch (Exception e) { share(text, null, true); }
+        });
+        button("Compartir de otra forma", false, v -> share(text, null, false));
+        button("Volver al inicio", false, v -> home());
     }
 
     private TextView gpsLabel;
@@ -818,6 +945,7 @@ public class TechActivity extends Activity implements LocationListener {
             try {
                 if (here != null) { client.put("lat", here.getLatitude()); client.put("lng", here.getLongitude()); }
                 JSONObject b = new JSONObject().put("client", client).put("plan_id", planId);
+                if (orgId != null) b.put("org_id", orgId);
                 JSONObject ant = new JSONObject().put("macs", new JSONArray(macs));
                 if (brand != null) ant.put("brand", brand);
                 if (model != null) ant.put("model", model);
@@ -1049,7 +1177,6 @@ public class TechActivity extends Activity implements LocationListener {
             if (i == 0 || m.optString("name").toLowerCase(Locale.ROOT).contains("efectivo")) rb.setChecked(true);
         }
         box.addView(rg);
-        final EditText note = field("Nota (opcional)", InputType.TYPE_CLASS_TEXT, null);
         final TextView msg = para(err == null ? "" : err);
         if (err != null) msg.setTextColor(RED);
         final Button go = button("Registrar pago", true, null);
@@ -1070,8 +1197,7 @@ public class TechActivity extends Activity implements LocationListener {
                         go.setEnabled(false); msg.setTextColor(Color.DKGRAY); msg.setText("Registrando…");
                         bg(() -> {
                             try {
-                                JSONObject b = new JSONObject().put("client_id", c.optInt("id")).put("amount", fv).put("method_id", mid)
-                                        .put("note", note.getText().toString().trim());
+                                JSONObject b = new JSONObject().put("client_id", c.optInt("id")).put("amount", fv).put("method_id", mid);
                                 final JSONObject r = Net.tech("POST", "/payments", b, token, 60000);
                                 ui.post(() -> payDone(r));
                             } catch (Exception e) {
@@ -1133,6 +1259,118 @@ public class TechActivity extends Activity implements LocationListener {
         button("Compartir por Telegram u otra", false, x -> sharePayPdf(r, false, msg));
         button("Registrar otro pago", false, x -> payFind(null));
         button("Ir al inicio", false, x -> home());
+    }
+
+    // ── Mis pagos: totales de hoy, semana y mes, y lista por mes ──
+    private static final String[] MESES = {"enero","febrero","marzo","abril","mayo","junio","julio","agosto","septiembre","octubre","noviembre","diciembre"};
+    private static String monthName(String ym) {
+        try { return MESES[Integer.parseInt(ym.substring(5, 7)) - 1] + " " + ym.substring(0, 4); } catch (Exception e) { return ym; }
+    }
+
+    private LinearLayout card(String label, String value, String sub) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(10), dp(8), dp(10), dp(8));
+        GradientDrawable g = new GradientDrawable(); g.setColor(Color.parseColor("#eef4f7")); g.setCornerRadius(dp(10));
+        c.setBackground(g);
+        TextView l = new TextView(this); l.setText(label); l.setTextSize(13); l.setTextColor(Color.GRAY); c.addView(l);
+        TextView v = new TextView(this); v.setText(value); v.setTextSize(18); v.setTypeface(Typeface.DEFAULT_BOLD); v.setTextColor(DARK); c.addView(v);
+        TextView su = new TextView(this); su.setText(sub); su.setTextSize(12); su.setTextColor(Color.GRAY); c.addView(su);
+        return c;
+    }
+
+    private void myPayments(final String month) {
+        screen(0, "Mis pagos");
+        final TextView msg = para("Cargando…");
+        bg(() -> {
+            try {
+                final JSONObject r = Net.tech("GET", "/payments" + (month != null ? "?month=" + month : ""), null, token, 30000);
+                ui.post(() -> showMyPayments(r));
+            } catch (Exception e) {
+                final String m = msgOf(e);
+                ui.post(() -> error(msg, m));
+            }
+        });
+        button("Ir al inicio", false, v -> home());
+    }
+
+    private void showMyPayments(final JSONObject r) {
+        screen(0, "Mis pagos");
+        JSONObject t = r.optJSONObject("totals");
+        if (t == null) t = new JSONObject();
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] cards = {
+                {"Hoy", money(t.optDouble("day")), t.optInt("day_n") + " pago" + (t.optInt("day_n") == 1 ? "" : "s")},
+                {"Esta semana", money(t.optDouble("week")), t.optInt("week_n") + " pago" + (t.optInt("week_n") == 1 ? "" : "s")},
+        };
+        for (int i = 0; i < cards.length; i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1);
+            if (i > 0) lp.leftMargin = dp(8);
+            row.addView(card(cards[i][0], cards[i][1], cards[i][2]), lp);
+        }
+        box.addView(row);
+
+        // Selector de mes
+        final String month = r.optString("month");
+        final JSONArray months = r.optJSONArray("months");
+        final List<String> ms = new ArrayList<>();
+        for (int i = 0; months != null && i < months.length(); i++) ms.add(months.optString(i));
+        if (!ms.contains(month)) ms.add(0, month);
+        final int idx = ms.indexOf(month);
+        LinearLayout nav = new LinearLayout(this);
+        nav.setOrientation(LinearLayout.HORIZONTAL); nav.setGravity(Gravity.CENTER_VERTICAL);
+        nav.setPadding(0, dp(12), 0, dp(4));
+        Button prev = new Button(this); prev.setText("‹"); prev.setTextSize(20);
+        prev.setEnabled(idx < ms.size() - 1);
+        prev.setOnClickListener(v -> myPayments(ms.get(idx + 1)));
+        TextView mt = new TextView(this); mt.setText(monthName(month)); mt.setTextSize(18); mt.setTypeface(Typeface.DEFAULT_BOLD);
+        mt.setTextColor(DARK); mt.setGravity(Gravity.CENTER);
+        Button next = new Button(this); next.setText("›"); next.setTextSize(20);
+        next.setEnabled(idx > 0);
+        next.setOnClickListener(v -> myPayments(ms.get(idx - 1)));
+        nav.addView(prev, new LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT));
+        nav.addView(mt, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        nav.addView(next, new LinearLayout.LayoutParams(dp(56), LinearLayout.LayoutParams.WRAP_CONTENT));
+        box.addView(nav);
+
+        LinearLayout mc = card("Total del mes", money(t.optDouble("month")), t.optInt("month_n") + " pago" + (t.optInt("month_n") == 1 ? "" : "s"));
+        box.addView(mc);
+        JSONArray bm = r.optJSONArray("by_method");
+        for (int i = 0; bm != null && i < bm.length(); i++) {
+            JSONObject o = bm.optJSONObject(i);
+            TextView l = para("• " + o.optString("method") + ": " + money(o.optDouble("total")) + "  (" + o.optInt("n") + ")");
+            l.setTextSize(14);
+        }
+
+        JSONArray items = r.optJSONArray("items");
+        if (items == null || items.length() == 0) para("No registraste pagos en " + monthName(month) + ".");
+        else {
+            text("Detalle", 16, true, DARK);
+            String lastDay = "";
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject o = items.optJSONObject(i);
+                String at = o.optString("at");
+                String day = at.length() >= 10 ? at.substring(0, 10) : at;
+                if (!day.equals(lastDay)) {
+                    lastDay = day;
+                    double sum = 0; int n = 0;
+                    for (int j = i; j < items.length(); j++) {
+                        JSONObject q = items.optJSONObject(j);
+                        if (!q.optString("at").startsWith(day)) break;
+                        sum += q.optDouble("amount"); n++;
+                    }
+                    TextView h = text(day.substring(8) + "/" + day.substring(5, 7) + "  ·  " + money(sum) + " (" + n + ")", 14, true, BLUE);
+                    h.setPadding(0, dp(10), 0, dp(2));
+                }
+                TextView it = new TextView(this);
+                it.setText(o.optString("client") + (o.isNull("ident") ? "" : "  ·  ID " + o.optString("ident")) + "\n"
+                        + money(o.optDouble("amount")) + "  ·  " + o.optString("method") + "  ·  " + (at.length() >= 16 ? at.substring(11, 16) : "") + "  ·  " + o.optString("ref"));
+                it.setTextSize(14); it.setTextColor(Color.DKGRAY); it.setPadding(0, dp(4), 0, dp(4));
+                box.addView(it);
+            }
+        }
+        button("Ir al inicio", false, v -> home());
     }
 
     /** Toast sin depender de la pantalla actual. */

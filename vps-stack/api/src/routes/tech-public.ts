@@ -4,6 +4,8 @@ import jwt from 'jsonwebtoken';
 import { pool } from '../lib/db';
 import { getUispConn, listInternetPlans, unsealSecret, crm } from '../lib/uisp';
 import crypto from 'crypto';
+import { techOrgs, findPlan } from '../lib/tech-orgs';
+import { createClientKit, cleanKitClient } from '../lib/tech-register';
 import { newRef, runRegistration } from '../lib/tech-register';
 import { pppoeOnline, pppoeTrace, notifyIsp, notifyIspPhoto, settingsRow } from './install';
 
@@ -92,10 +94,14 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
     const t = req.tech;
     const st = await settingsRow(t.tenant_id);
     const prices = new Map((await crmPlans(t.tenant_id)).map((p: any) => [p.id, p]));
-    const plans = (t.plan_map || []).map((m: any) => {
+    const planOut = (m: any) => {
       const p: any = prices.get(m.plan_id);
       return { id: m.plan_id, name: p?.name || m.plan_name, download: p?.download ?? null, upload: p?.upload ?? null, price: p?.price ?? null };
-    });
+    };
+    const orgs = techOrgs(t).map((o) => ({ id: o.org_id, name: o.org_name || 'Organización', plans: o.plan_map.map(planOut) }));
+    // Apps de antes (sin organizaciones): todos los planes, sin repetir
+    const seen = new Set<number>();
+    const plans = orgs.flatMap((o) => o.plans).filter((p: any) => (seen.has(p.id) ? false : (seen.add(p.id), true)));
     // Primero los datos del técnico, luego los generales de Ajustes (la app suma los de fábrica)
     const own = (Array.isArray(t.antennas) ? t.antennas : []).map((a: any) => ({
       brand: a.brand, ip: a.ip, user: a.user, pass: unsealSecret(a.pass_enc) || '', ...(a.brand === 'mikrotik' ? { api_port: a.api_port || 8728 } : {}),
@@ -117,6 +123,7 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
       data: {
         logo_url: t.logo_mime ? `/api/public/tech/logo/${t.id}?v=${new Date(t.logo_updated || 0).getTime()}` : null,
         can_payments: !!t.can_payments,
+        can_kits: !!t.can_kits, orgs,
         payment_methods: t.can_payments ? await payMethods(t.tenant_id) : [],
         name: t.name, isp: isp[0]?.name || '', support_phone: st?.support_phone || null, plans, antennas, missing,
         sectors: sectors.map((x: any) => ({
@@ -149,8 +156,9 @@ techPublicRouter.post('/registrations', techAuth, async (req: TechReq, res: Resp
     if (!client.cedula) return res.status(400).json({ error: 'Falta la cédula del cliente' });
     if (!client.phone) return res.status(400).json({ error: 'Falta el teléfono del cliente' });
     const planId = Number(b.plan_id);
-    const plan = (t.plan_map || []).find((m: any) => m.plan_id === planId);
-    if (!plan) return res.status(400).json({ error: 'Ese plan no está habilitado para ti' });
+    const hit = findPlan(t, planId, b.org_id ? Number(b.org_id) : null);
+    if (!hit) return res.status(400).json({ error: 'Ese plan no está habilitado para ti' });
+    const plan = hit.plan;
     const ant = b.antenna || {};
     const macs = (Array.isArray(ant.macs) ? ant.macs : []).map(normMac).filter((m: string) => m.length === 12).slice(0, 8);
     const photos = (Array.isArray(b.photos) ? b.photos : [])
@@ -168,10 +176,10 @@ techPublicRouter.post('/registrations', techAuth, async (req: TechReq, res: Resp
     } else {
       const { rows } = await pool.query(
         `INSERT INTO tech_registrations (tenant_id, tech_id, tech_name, ref, client, plan_id, plan_name, profile, um_device_id, um_customer,
-                                         mac, macs, brand, model, signal, sector, pppoe_pass_enc)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING id`,
+                                         mac, macs, brand, model, signal, sector, pppoe_pass_enc, crm_org_id)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18) RETURNING id`,
         [t.tenant_id, t.id, t.name, newRef(), JSON.stringify(client), planId, plan.plan_name, plan.profile, t.um_device_id, t.um_customer,
-          macs[0] ? prettyMac(macs[0]) : null, macs, str(ant.brand, 20) || null, str(ant.model, 60) || null, num(ant.signal), str(ant.sector, 80) || null, t.pppoe_pass_enc || null]
+          macs[0] ? prettyMac(macs[0]) : null, macs, str(ant.brand, 20) || null, str(ant.model, 60) || null, num(ant.signal), str(ant.sector, 80) || null, t.pppoe_pass_enc || null, hit.org.org_id]
       );
       id = rows[0].id;
       for (const p of photos) {
@@ -315,7 +323,7 @@ techPublicRouter.post('/payments', techAuth, async (req: TechReq, res: Response)
     const clientId = Number(req.body?.client_id);
     const amount = Math.round(Number(req.body?.amount) * 100) / 100;
     const methodId = str(req.body?.method_id, 60);
-    const note = str(req.body?.note, 200);
+    const note = '';   // sin nota del técnico: en el CRM solo va su nombre
     if (!Number.isInteger(clientId) || clientId <= 0) return res.status(400).json({ error: 'Cliente inválido' });
     if (!(amount >= 100 && amount <= 50_000_000)) return res.status(400).json({ error: 'Revisa el valor del pago' });
     const methods = await payMethods(t.tenant_id);
@@ -335,8 +343,8 @@ techPublicRouter.post('/payments', techAuth, async (req: TechReq, res: Response)
       const created = await crm(c, 'POST', '/payments', {
         clientId, methodId, amount, applyToInvoicesAutomatically: true,
         createdDate: new Date().toISOString().replace(/\.\d{3}Z$/, '+0000'),
-        providerName: String(t.name).slice(0, 80),   // sale en "Creado por" del CRM para filtrar por técnico
-        ...(note ? { note } : {}),
+        // "Creado por" del CRM es el usuario dueño de la clave API y no se puede cambiar: el técnico va en la nota
+        note: String(t.name).slice(0, 80),
       });
       const after = await crm(c, 'GET', `/clients/${clientId}`).catch(() => null);
       const { rows } = await pool.query(
@@ -376,5 +384,82 @@ techPublicRouter.get('/payments/:ref/pdf', techAuth, async (req: TechReq, res: R
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="soporte-${str(req.params.ref, 20)}.pdf"`);
     res.send(Buffer.from(await r.arrayBuffer()));
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+/** Pagos del técnico por mes, con totales de hoy, esta semana y el mes (hora de Colombia). */
+techPublicRouter.get('/payments', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const t = req.tech;
+    const m = /^\d{4}-\d{2}$/.test(String(req.query.month || '')) ? String(req.query.month) : null;
+    const TZ = `'America/Bogota'`;
+    const month = m || (await pool.query(`SELECT to_char(now() AT TIME ZONE ${TZ}, 'YYYY-MM') AS m`)).rows[0].m;
+    const { rows: items } = await pool.query(
+      `SELECT ref, client_name, client_ident, amount, method_name, outstanding_after,
+              to_char(created_at AT TIME ZONE ${TZ}, 'YYYY-MM-DD HH24:MI') AS at
+         FROM tech_payments
+        WHERE tech_id = $1 AND to_char(created_at AT TIME ZONE ${TZ}, 'YYYY-MM') = $2
+        ORDER BY created_at DESC LIMIT 500`, [t.id, month]);
+    const { rows: tot } = await pool.query(
+      `SELECT
+         COALESCE(SUM(amount) FILTER (WHERE (created_at AT TIME ZONE ${TZ})::date = (now() AT TIME ZONE ${TZ})::date), 0) AS day,
+         COUNT(*) FILTER (WHERE (created_at AT TIME ZONE ${TZ})::date = (now() AT TIME ZONE ${TZ})::date) AS day_n,
+         COALESCE(SUM(amount) FILTER (WHERE (created_at AT TIME ZONE ${TZ}) >= date_trunc('week', now() AT TIME ZONE ${TZ})), 0) AS week,
+         COUNT(*) FILTER (WHERE (created_at AT TIME ZONE ${TZ}) >= date_trunc('week', now() AT TIME ZONE ${TZ})) AS week_n
+         FROM tech_payments WHERE tech_id = $1`, [t.id]);
+    const { rows: byMethod } = await pool.query(
+      `SELECT method_name, SUM(amount) AS total, COUNT(*) AS n FROM tech_payments
+        WHERE tech_id = $1 AND to_char(created_at AT TIME ZONE ${TZ}, 'YYYY-MM') = $2
+        GROUP BY method_name ORDER BY total DESC`, [t.id, month]);
+    const { rows: months } = await pool.query(
+      `SELECT to_char(created_at AT TIME ZONE ${TZ}, 'YYYY-MM') AS m FROM tech_payments WHERE tech_id = $1 GROUP BY 1 ORDER BY 1 DESC LIMIT 24`, [t.id]);
+    const monthTotal = items.reduce((a: number, r: any) => a + Number(r.amount), 0);
+    res.json({
+      data: {
+        month,
+        months: months.map((r: any) => r.m),
+        totals: {
+          day: Number(tot[0].day), day_n: Number(tot[0].day_n),
+          week: Number(tot[0].week), week_n: Number(tot[0].week_n),
+          month: monthTotal, month_n: items.length,
+        },
+        by_method: byMethod.map((r: any) => ({ method: r.method_name, total: Number(r.total), n: Number(r.n) })),
+        items: items.map((r: any) => ({ ref: r.ref, client: r.client_name, ident: r.client_ident, amount: Number(r.amount), method: r.method_name, at: r.at })),
+      },
+    });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+// ─── Kits que crea el técnico (con permiso) ────────────────────────────
+techPublicRouter.post('/kits', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const t = req.tech;
+    if (!t.can_kits) return res.status(403).json({ error: 'No tienes permiso para crear kits' });
+    const b = req.body || {};
+    const cl = cleanKitClient(b.client || {});
+    if (!cl.ok) return res.status(400).json({ error: (cl as { error: string }).error });
+    const c = (cl as { client: any }).client;
+    // El mismo kit enviado dos veces (misma cédula en 10 minutos)
+    const { rows: dup } = await pool.query(
+      `SELECT k.code, r.ref, r.last_error FROM tech_registrations r JOIN install_kits k ON k.id = r.kit_id
+        WHERE r.tech_id = $1 AND r.source = 'kit' AND r.client->>'cedula' = $2 AND r.created_at > now() - interval '10 minutes'
+        ORDER BY r.created_at DESC LIMIT 1`, [t.id, c.cedula]);
+    const out = dup[0]
+      ? { kit: { code: dup[0].code }, ref: dup[0].ref, error: dup[0].last_error }
+      : await createClientKit({ tech: t, orgId: b.org_id ? Number(b.org_id) : null, planId: Number(b.plan_id), client: c,
+          brand: b.brand === 'mikrotik' ? 'mikrotik' : 'ubiquiti', createdBy: null });
+    if (out.error) notifyIsp(t.tenant_id, `⚠️ Kit de ${t.name} para ${c.first_name} ${c.last_name} (${out.ref}) quedó incompleto: ${out.error}. Revísalo en Omnisync → Técnicos.`).catch(() => undefined);
+    const { rows: isp } = await pool.query(`SELECT name FROM tenants WHERE id = $1`, [t.tenant_id]);
+    res.json({ data: { code: out.kit?.code || null, ref: out.ref, ok: !out.error, client: `${c.first_name} ${c.last_name}`, phone: c.phone, isp: isp[0]?.name || '' } });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+techPublicRouter.get('/kits', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const { rows } = await pool.query(
+      `SELECT k.code, k.status, k.client_name, k.created_at, k.done_at, r.ref, r.plan_name, r.status AS reg_status
+         FROM install_kits k JOIN tech_registrations r ON r.id = k.reg_id
+        WHERE k.tech_id = $1 ORDER BY k.created_at DESC LIMIT 30`, [req.tech.id]);
+    res.json({ data: { items: rows } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

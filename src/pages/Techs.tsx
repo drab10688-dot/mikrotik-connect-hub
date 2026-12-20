@@ -90,6 +90,7 @@ function UispCard() {
 }
 
 type PlanRow = { plan_id: number; plan_name: string; profile: string };
+type OrgRow = { org_id: number | null; org_name: string | null; plan_map: PlanRow[] };
 
 /** Logo del técnico: se ve en su app (inicio, cada paso y la pantalla final que ve el cliente). */
 function TechLogo({ tech }: { tech: any }) {
@@ -140,17 +141,20 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
   const qc = useQueryClient();
   const [f, setF] = useState<any>({});
   const [umDevice, setUmDevice] = useState<string>("");
+  const [orgTab, setOrgTab] = useState(0);
   useEffect(() => {
     if (!open) return;
     setF({
       name: tech?.name || "", username: tech?.username || "", password: "", pppoe_password: "", active: tech?.active ?? true,
       um_customer: tech?.um_customer || "", ip_ranges: tech?.ip_ranges || "",
-      crm_org_id: tech?.crm_org_id ?? null, crm_org_name: tech?.crm_org_name || "",
-      plan_map: (tech?.plan_map || []) as PlanRow[],
+      orgs: ((tech?.orgs && tech.orgs.length) ? tech.orgs
+        : (tech?.crm_org_id || (tech?.plan_map || []).length) ? [{ org_id: tech?.crm_org_id ?? null, org_name: tech?.crm_org_name || "", plan_map: tech?.plan_map || [] }] : []) as OrgRow[],
+      can_kits: !!tech?.can_kits,
       antennas: (tech?.antennas || []).map((a: any) => ({ ...a, pass: "" })),
       can_payments: !!tech?.can_payments, payment_orgs: (tech?.payment_orgs || []) as number[],
     });
     setUmDevice(tech?.um_device_id || "");
+    setOrgTab(0);
   }, [open, tech]);
   const { data: opt, isLoading } = useQuery({
     queryKey: ["techs-options", umDevice],
@@ -170,16 +174,29 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
         if (!out.some((o) => o.name === u.name) && all.some((p) => p.name === u.name)) out.push({ name: u.name, own: false });
       }
     }
-    for (const m of (f.plan_map as PlanRow[] | undefined) || []) {
-      if (m.profile && !out.some((o) => o.name === m.profile)) out.push({ name: m.profile, own: false });
+    for (const o of (f.orgs as OrgRow[] | undefined) || []) {
+      for (const m of o.plan_map || []) {
+        if (m.profile && !out.some((x) => x.name === m.profile)) out.push({ name: m.profile, own: false });
+      }
     }
     return out;
-  }, [opt, f.um_customer, customer, f.plan_map]);
-  const plans: any[] = (opt?.plans || []).filter((p: any) => !f.crm_org_id || p.organizationId == null || p.organizationId === f.crm_org_id);
-  const profileOf = (planId: number) => (f.plan_map as PlanRow[] | undefined)?.find((m) => m.plan_id === planId)?.profile || "";
+  }, [opt, f.um_customer, customer, f.orgs]);
+  const orgs: OrgRow[] = (f.orgs as OrgRow[] | undefined) || [];
+  const curOrg: OrgRow | undefined = orgs[Math.min(orgTab, Math.max(0, orgs.length - 1))];
+  const curIdx = curOrg ? orgs.indexOf(curOrg) : -1;
+  const plans: any[] = (opt?.plans || []).filter((p: any) => !curOrg?.org_id || p.organizationId == null || p.organizationId === curOrg.org_id);
+  const profileOf = (planId: number) => curOrg?.plan_map?.find((m) => m.plan_id === planId)?.profile || "";
   const setProfile = (plan: any, profile: string) => {
-    const rest = (f.plan_map as PlanRow[]).filter((m) => m.plan_id !== plan.id);
-    setF({ ...f, plan_map: profile ? [...rest, { plan_id: plan.id, plan_name: plan.name, profile }] : rest });
+    if (!curOrg) return;
+    const rest = (curOrg.plan_map || []).filter((m) => m.plan_id !== plan.id);
+    const next = { ...curOrg, plan_map: profile ? [...rest, { plan_id: plan.id, plan_name: plan.name, profile }] : rest };
+    setF({ ...f, orgs: orgs.map((o, i) => (i === curIdx ? next : o)) });
+  };
+  const toggleOrg = (o: any) => {
+    const has = orgs.some((x) => x.org_id === o.id);
+    const next = has ? orgs.filter((x) => x.org_id !== o.id) : [...orgs, { org_id: o.id, org_name: o.name, plan_map: [] }];
+    setF({ ...f, orgs: next });
+    if (!has) setOrgTab(next.length - 1); else setOrgTab(0);
   };
   const pickCustomer = (login: string) => {
     const c = opt?.um?.customers?.find((x: any) => x.login === login);
@@ -317,20 +334,27 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
         <div className="space-y-3 rounded-md border p-3">
           <div className="text-sm font-semibold">CRM</div>
           <div className="space-y-1.5">
-            <Label>Organización</Label>
-            <Select value={f.crm_org_id ? String(f.crm_org_id) : NONE}
-              onValueChange={(v) => {
-                const o = (opt?.organizations || []).find((x: any) => String(x.id) === v);
-                setF({ ...f, crm_org_id: o ? o.id : null, crm_org_name: o?.name || "" });
-              }}>
-              <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
-              <SelectContent>
-                {(opt?.organizations || []).map((o: any) => <SelectItem key={o.id} value={String(o.id)}>{o.name}</SelectItem>)}
-                {f.crm_org_id && !(opt?.organizations || []).some((o: any) => o.id === f.crm_org_id) && (
-                  <SelectItem value={String(f.crm_org_id)}>{f.crm_org_name || `#${f.crm_org_id}`}</SelectItem>
-                )}
-              </SelectContent>
-            </Select>
+            <Label>Organizaciones donde instala</Label>
+            <p className="text-xs text-muted-foreground">Marca una o varias. Cada una tiene sus planes y perfiles abajo, en su pestaña.</p>
+            <div className="flex flex-wrap gap-3">
+              {(opt?.organizations || []).map((o: any) => (
+                <label key={o.id} className="flex items-center gap-1.5 text-sm">
+                  <input type="checkbox" checked={orgs.some((x) => x.org_id === o.id)} onChange={() => toggleOrg(o)} />
+                  {o.name}
+                </label>
+              ))}
+              {orgs.filter((x) => x.org_id && !(opt?.organizations || []).some((o: any) => o.id === x.org_id)).map((x) => (
+                <label key={x.org_id} className="flex items-center gap-1.5 text-sm text-muted-foreground">
+                  <input type="checkbox" checked onChange={() => toggleOrg({ id: x.org_id, name: x.org_name })} />
+                  {x.org_name || `#${x.org_id}`}
+                </label>
+              ))}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 rounded-md border border-dashed p-2">
+            <Switch checked={!!f.can_kits} onCheckedChange={(v) => setF({ ...f, can_kits: v })} />
+            <span className="text-sm font-medium">Puede crear kits desde la app</span>
+            <span className="text-xs text-muted-foreground">(crea el cliente y le da el código para que él mismo instale)</span>
           </div>
           <div className="space-y-2 rounded-md border border-dashed p-2">
             <div className="flex items-center gap-2">
@@ -361,9 +385,20 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
           </div>
           <div className="space-y-1.5">
             <Label>Planes que puede vender y su perfil en el User Manager</Label>
-            {!plans.length && <p className="text-xs text-muted-foreground">Sin planes: revisa la conexión con UISP.</p>}
+            {!orgs.length && <p className="text-xs text-muted-foreground">Marca primero una organización.</p>}
+            {orgs.length > 0 && (
+              <div className="flex flex-wrap gap-1 border-b">
+                {orgs.map((o, i) => (
+                  <button key={`${o.org_id}-${i}`} type="button" onClick={() => setOrgTab(i)}
+                    className={`rounded-t-md px-3 py-1.5 text-sm ${i === curIdx ? "border border-b-0 bg-background font-semibold" : "text-muted-foreground"}`}>
+                    {o.org_name || (o.org_id ? `#${o.org_id}` : "Sin organización")} ({(o.plan_map || []).length})
+                  </button>
+                ))}
+              </div>
+            )}
+            {curOrg && !plans.length && <p className="text-xs text-muted-foreground">Sin planes: revisa la conexión con UISP.</p>}
             <div className="divide-y rounded-md border">
-              {plans.map((p: any) => (
+              {curOrg && plans.map((p: any) => (
                 <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 p-2 text-sm">
                   <div>
                     <div className="font-medium">{p.name}</div>
@@ -576,7 +611,7 @@ export default function Techs() {
                       <td className="px-3 py-2">{t.um_customer || <span className="text-amber-600">sin customer</span>}</td>
                       <td className="px-3 py-2 font-mono text-xs">{t.ip_ranges || <span className="font-sans text-amber-600">sin rangos</span>}</td>
                       <td className="px-3 py-2">{t.crm_org_name || <span className="text-amber-600">sin organización</span>}</td>
-                      <td className="px-3 py-2 tabular-nums">{(t.plan_map || []).length}</td>
+                      <td className="px-3 py-2 tabular-nums">{((t.orgs && t.orgs.length) ? t.orgs.reduce((a: number, o: any) => a + (o.plan_map || []).length, 0) : (t.plan_map || []).length)}</td>
                       <td className="px-3 py-2 text-right">
                         <div className="flex justify-end gap-1">
                           <Button size="icon" variant="ghost" onClick={() => { setEditing(t); setOpen(true); }} title="Editar"><Pencil className="h-4 w-4" /></Button>

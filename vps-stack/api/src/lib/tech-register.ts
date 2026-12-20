@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { pool } from './db';
 import { getUispConn, crm, nms, sealSecret, unsealSecret, UispConn } from './uisp';
+import { seal as sealKit } from './kit-seal';
 import {
   parseRanges, withUmLock, makeUsername, makePassword, nextFreeIp, umState, umCreateUser, umActivateProfile, umUserProfile,
 } from './user-manager';
@@ -33,7 +34,7 @@ async function setStep(id: string, step: StepName, ok: boolean, info: string | n
 
 async function load(id: string) {
   const { rows } = await pool.query(
-    `SELECT r.*, t.ip_ranges, t.crm_org_id AS tech_org FROM tech_registrations r LEFT JOIN tech_installers t ON t.id = r.tech_id WHERE r.id = $1`,
+    `SELECT r.*, t.ip_ranges, COALESCE(r.crm_org_id, t.crm_org_id) AS tech_org FROM tech_registrations r LEFT JOIN tech_installers t ON t.id = r.tech_id WHERE r.id = $1`,
     [id]
   );
   return rows[0];
@@ -238,6 +239,24 @@ export interface RunResult { ok: boolean; steps: Record<string, any>; error: str
 
 const running = new Set<string>();
 
+/**
+ * Kit con cliente: la antena (UISP) y las fotos esperan a que el cliente instale
+ * (la MAC la lee su app). Al crear el kit solo se corren User Manager, cliente y servicio.
+ */
+const waitsForAntenna = (r: any, step: StepName) => r.source === 'kit' && !r.online_at && (step === 'nms_device' || step === 'docs');
+
+/** Pasa al kit el usuario PPPoE y su clave en cuanto el User Manager lo creó. */
+async function syncKit(r: any) {
+  if (!r.kit_id || !r.pppoe_user || !r.pppoe_pass_enc) return;
+  const pass = unsealSecret(r.pppoe_pass_enc);
+  if (!pass) return;
+  await pool.query(
+    `UPDATE install_kits SET pppoe_user = $2, pppoe_pass_enc = $3,
+       status = CASE WHEN status = 'ready' THEN 'assigned' ELSE status END, assigned_at = COALESCE(assigned_at, now())
+     WHERE id = $1 AND (pppoe_user IS DISTINCT FROM $2 OR pppoe_pass_enc IS NULL)`,
+    [r.kit_id, r.pppoe_user, sealKit(pass)]);
+}
+
 export async function runRegistration(id: string): Promise<RunResult> {
   if (running.has(id)) throw new Error('Este registro ya se está procesando');
   running.add(id);
@@ -248,6 +267,7 @@ export async function runRegistration(id: string): Promise<RunResult> {
     let firstError: string | null = null;
     for (const step of STEPS) {
       if (r.steps?.[step]?.ok) continue;
+      if (waitsForAntenna(r, step)) continue;
       // Sin usuario PPPoE no se sigue: la IP es la base de lo demás
       if (step !== 'um' && !r.steps?.um?.ok && !r.pppoe_user) break;
       try {
@@ -272,7 +292,8 @@ export async function runRegistration(id: string): Promise<RunResult> {
         if (step === 'um' || step === 'crm_client') break;
       }
     }
-    const done = STEPS.every((st) => r.steps?.[st]?.ok);
+    await syncKit(r).catch((e) => console.warn(`[tech-register] kit: ${e.message}`));
+    const done = STEPS.every((st) => r.steps?.[st]?.ok || waitsForAntenna(r, st));
     await pool.query(
       `UPDATE tech_registrations SET last_error = $2,
          status = CASE WHEN status = 'online' THEN 'online' WHEN $3 THEN 'pending' ELSE 'error' END WHERE id = $1`,
@@ -282,4 +303,100 @@ export async function runRegistration(id: string): Promise<RunResult> {
   } finally {
     running.delete(id);
   }
+}
+
+// ─── Kit con cliente ───────────────────────────────────────────────────
+import { findPlan } from './tech-orgs';
+
+export interface KitClient {
+  first_name: string; last_name: string; cedula: string; phone: string; email: string; address: string; city: string;
+}
+
+/** Valida los datos del cliente que llegan del panel o de la app del técnico. */
+export function cleanKitClient(cl: any): { ok: true; client: KitClient } | { ok: false; error: string } {
+  const client: KitClient = {
+    first_name: s(cl?.first_name, 80), last_name: s(cl?.last_name, 80), cedula: s(cl?.cedula, 30).replace(/[^0-9A-Za-z-]/g, ''),
+    phone: s(cl?.phone, 30), email: s(cl?.email, 120), address: s(cl?.address, 200), city: s(cl?.city, 80),
+  };
+  if (!client.first_name || !client.last_name) return { ok: false, error: 'Faltan nombre y apellido del cliente' };
+  if (!client.cedula) return { ok: false, error: 'Falta la cédula del cliente' };
+  if (!client.phone) return { ok: false, error: 'Falta el teléfono del cliente' };
+  if (!client.address) return { ok: false, error: 'Falta la dirección del cliente' };
+  return { ok: true, client };
+}
+
+const KIT_ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+const kitCode = () => Array.from({ length: 8 }, () => KIT_ABC[crypto.randomInt(KIT_ABC.length)]).join('');
+
+/**
+ * Crea un kit que también crea al cliente: registro (User Manager, cliente y
+ * servicio en el CRM) y el kit con su código. La antena en UISP se crea cuando
+ * el cliente instala con la app (finish del kit).
+ */
+export async function createClientKit(o: {
+  tech: any; orgId: number | null; planId: number; client: KitClient; brand: 'ubiquiti' | 'mikrotik'; createdBy: string | null;
+}): Promise<{ kit: { id: string; code: string } | null; ref: string; error: string | null; steps: Record<string, any> }> {
+  const t = o.tech;
+  const hit = findPlan(t, o.planId, o.orgId);
+  if (!hit) throw new Error('Ese plan no está habilitado para el técnico en esa organización');
+  if (!t.um_device_id || !t.um_customer) throw new Error('El técnico no tiene User Manager o customer asignado');
+  const { rows: reg } = await pool.query(
+    `INSERT INTO tech_registrations (tenant_id, tech_id, tech_name, ref, client, plan_id, plan_name, profile, um_device_id, um_customer,
+                                     pppoe_pass_enc, crm_org_id, source, brand)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'kit',$13) RETURNING id, ref`,
+    [t.tenant_id, t.id, t.name, newRef(), JSON.stringify(o.client), o.planId, hit.plan.plan_name, hit.plan.profile, t.um_device_id, t.um_customer,
+      t.pppoe_pass_enc || null, hit.org.org_id, o.brand]);
+  const regId = reg[0].id;
+  let kit: { id: string; code: string } | null = null;
+  for (let i = 0; i < 6 && !kit; i++) {
+    try {
+      const { rows } = await pool.query(
+        `INSERT INTO install_kits (tenant_id, code, brand, client_name, client_phone, notes, status, created_by, reg_id, tech_id, require_gps)
+         VALUES ($1,$2,$3,$4,$5,$6,'ready',$7,$8,$9,true) RETURNING id, code`,
+        [t.tenant_id, kitCode(), o.brand, `${o.client.first_name} ${o.client.last_name}`, o.client.phone,
+          `Cliente creado por Omnisync (${reg[0].ref}) · técnico ${t.name} · ${hit.plan.plan_name}`, o.createdBy, regId, t.id]);
+      kit = rows[0];
+    } catch (e: any) {
+      if (e.code !== '23505') throw e;
+    }
+  }
+  if (!kit) throw new Error('No se pudo generar el código del kit');
+  await pool.query(`UPDATE tech_registrations SET kit_id = $2 WHERE id = $1`, [regId, kit.id]);
+  const out = await runRegistration(regId);
+  return { kit, ref: reg[0].ref, error: out.error, steps: out.steps };
+}
+
+/**
+ * El cliente instaló el kit y su PPPoE conectó: se guardan la MAC, el modelo,
+ * la señal y el GPS, se crea la antena en UISP (para el corte) y se pone la
+ * ubicación en el cliente y el servicio del CRM.
+ */
+export async function finishClientKit(regId: string, d: {
+  macs: string[]; brand: string | null; model: string | null; signal: number | null; sector: string | null; lat: number | null; lng: number | null; accuracy: number | null;
+}): Promise<RunResult | null> {
+  const { rows } = await pool.query(`SELECT * FROM tech_registrations WHERE id = $1`, [regId]);
+  const r = rows[0];
+  if (!r) return null;
+  const pretty = (m: string) => m.replace(/(..)(?!$)/g, '$1:');
+  const client = { ...(r.client || {}) };
+  if (d.lat != null && d.lng != null) { client.lat = d.lat; client.lng = d.lng; if (d.accuracy != null) client.gps_accuracy = Math.round(d.accuracy); }
+  await pool.query(
+    `UPDATE tech_registrations SET macs = $2, mac = COALESCE($3, mac), brand = COALESCE($4, brand), model = COALESCE($5, model),
+            signal = COALESCE($6, signal), sector = COALESCE($7, sector), client = $8,
+            status = 'online', online_at = COALESCE(online_at, now())
+      WHERE id = $1`,
+    [regId, d.macs, d.macs[0] ? pretty(d.macs[0]) : null, d.brand, d.model, d.signal, d.sector, JSON.stringify(client)]);
+  const out = await runRegistration(regId).catch((e) => ({ ok: false, steps: {}, error: String(e?.message || e) }));
+  // Ubicación en el cliente y en el servicio del CRM (el sitio de UISP la toma del servicio)
+  if (d.lat != null && d.lng != null) {
+    const c = await getUispConn(r.tenant_id);
+    const { rows: now } = await pool.query(`SELECT crm_client_id, crm_service_id FROM tech_registrations WHERE id = $1`, [regId]);
+    if (c?.crmKey && now[0]?.crm_client_id) {
+      await crm(c, 'PATCH', `/clients/${now[0].crm_client_id}`, { addressGpsLat: d.lat, addressGpsLon: d.lng }).catch(() => undefined);
+      if (now[0].crm_service_id) {
+        await crm(c, 'PATCH', `/clients/services/${now[0].crm_service_id}`, { addressGpsLat: d.lat, addressGpsLon: d.lng }).catch(() => undefined);
+      }
+    }
+  }
+  return out as RunResult;
 }

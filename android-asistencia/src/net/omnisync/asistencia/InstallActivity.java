@@ -84,6 +84,11 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     private SensorManager sensors;
     private LocationManager locations;
     private Location here;
+    private Location best;              // la ubicación más precisa leída (la que se manda)
+    private String antennaModel;
+    private Runnable gpsWaiting;        // pantalla de ubicación esperando un punto bueno
+    private TextView gpsMsg;
+    private long gpsSince;
     private float heading = Float.NaN;
     private TextView arrowText;
     private Draw.Radar radar;
@@ -534,6 +539,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     @Override
     public void onRequestPermissionsResult(int req, String[] p, int[] r) {
         if (req == 5 && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) listenLocation();
+        else if (gpsWaiting != null) gpsScreen();
         else if (arrowText != null) arrowText.setText("Sin permiso de ubicación no puedo mostrarte la torre. Apunta la antena hacia la torre de " + ispName() + " que conozcas.");
     }
 
@@ -544,13 +550,99 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
                 if (!locations.isProviderEnabled(prov)) continue;
                 Location l = locations.getLastKnownLocation(prov);
                 if (l != null && (here == null || l.getAccuracy() < here.getAccuracy())) here = l;
+                if (l != null && System.currentTimeMillis() - l.getTime() < 10 * 60000) keepBest(l);
                 locations.requestLocationUpdates(prov, 2000, 1, this);
             }
         } catch (Exception ignored) { }
         updateArrow();
     }
 
-    @Override public void onLocationChanged(Location l) { here = l; updateArrow(); }
+    @Override public void onLocationChanged(Location l) { here = l; keepBest(l); updateArrow(); checkGps(); }
+
+    private void keepBest(Location l) {
+        if (best == null || l.getAccuracy() <= best.getAccuracy() || l.getTime() - best.getTime() > 5 * 60000) best = l;
+    }
+
+    private Location sendLoc() { return best != null ? best : here; }
+
+    // ── Ubicación obligatoria (kits que crean al cliente): sin ella no se activa el internet ──
+    private boolean needsGps() {
+        if (alignMode || kit == null || !kit.optBoolean("require_gps")) return false;
+        Location l = sendLoc();
+        if (l == null) return true;
+        if (l.getAccuracy() <= 50) return false;
+        return gpsSince == 0 || System.currentTimeMillis() - gpsSince < 120000;   // tras 2 minutos se queda con el mejor punto
+    }
+
+    private boolean locationOn() {
+        try {
+            return locations.isProviderEnabled(LocationManager.GPS_PROVIDER) || locations.isProviderEnabled(LocationManager.NETWORK_PROVIDER);
+        } catch (Exception e) { return false; }
+    }
+
+    /** Pide la ubicación antes de seguir; then corre cuando ya hay un punto aceptable. */
+    private void gpsGate(Runnable then) {
+        if (!needsGps()) { then.run(); return; }
+        gpsWaiting = then;
+        gpsSince = System.currentTimeMillis();
+        gpsScreen();
+    }
+
+    private void gpsScreen() {
+        screen(0, "Ubicación de tu antena");
+        para("Para activar tu internet necesitamos la ubicación donde queda instalada la antena. "
+                + "Sirve para darte soporte y por si hay que recoger el equipo.");
+        para("Quédate afuera, cerca de la antena, con el celular en la mano. No necesitas internet para esto.");
+        gpsMsg = text("", 16, true, Color.parseColor("#112233"));
+        boolean perm = Build.VERSION.SDK_INT < 23 || checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+        if (!perm) {
+            gpsMsg.setText("Falta el permiso de ubicación.");
+            button("Dar permiso de ubicación", true, v -> requestPermissions(new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION}, 5));
+            button("Abrir ajustes de la app", false, v -> {
+                try { startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName()))); } catch (Exception ignored) { }
+            });
+            return;
+        }
+        if (!locationOn()) {
+            gpsMsg.setText("La ubicación (GPS) del celular está apagada.");
+            button("Encender la ubicación", true, v -> {
+                try { startActivity(new Intent(android.provider.Settings.ACTION_LOCATION_SOURCE_SETTINGS)); } catch (Exception ignored) { }
+            });
+            button("Ya la encendí", false, v -> { listenLocation(); gpsScreen(); });
+            return;
+        }
+        listenLocation();
+        add(new Draw.Scan(this));
+        checkGps();
+        ui.postDelayed(this::gpsTick, 5000);
+    }
+
+    private void gpsTick() {
+        if (gpsWaiting == null) return;
+        if (!locationOn()) { gpsScreen(); return; }
+        checkGps();
+        if (gpsWaiting != null) ui.postDelayed(this::gpsTick, 5000);
+    }
+
+    private void checkGps() {
+        if (gpsWaiting == null || gpsMsg == null) return;
+        Location l = sendLoc();
+        if (!needsGps()) {
+            Runnable go = gpsWaiting;
+            gpsWaiting = null;
+            go.run();
+            return;
+        }
+        long left = Math.max(0, 120 - (System.currentTimeMillis() - gpsSince) / 1000);
+        gpsMsg.setText(l == null ? "Buscando tu ubicación… (puede tardar hasta 2 minutos)"
+                : String.format(Locale.ROOT, "Precisión: ±%.0f m. Esperando una mejor (%d s)…", l.getAccuracy(), left));
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (gpsWaiting != null && locations != null) gpsScreen();
+    }
     @Override public void onStatusChanged(String p, int s, Bundle b) { }
     @Override public void onProviderEnabled(String p) { }
     @Override public void onProviderDisabled(String p) { }
@@ -659,6 +751,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         try {
             Antenna.Identity id = antenna.identity();
             readUser = id.pppoeUser;
+            antennaModel = id.model;
             antennaMacs.clear();
             antennaMacs.addAll(id.macs);
         } catch (Exception ignored) { }
@@ -747,7 +840,19 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         button("Buscar de nuevo", false, v -> scanScreen());
     }
 
-    private void applySector(final TextView msg) {
+    private void applySector(final TextView msg0) {
+        if (needsGps()) { gpsGate(this::applySectorNow); return; }
+        applySectorNow(msg0);
+    }
+
+    /** Tras la pantalla de ubicación: muestra el progreso en una pantalla nueva. */
+    private void applySectorNow() {
+        screen(4, "Configurando la antena");
+        add(new Draw.Scan(this));
+        applySectorNow(text("", 15, false, Color.DKGRAY));
+    }
+
+    private void applySectorNow(final TextView msg) {
         msg.setTextColor(Color.DKGRAY);
         msg.setText("Configurando la antena… puede reiniciarse (hasta 1 minuto).");
         final String ssid = chosenSector.optString("ssid"), key = chosenSector.optString("wifi_key", "");
@@ -860,8 +965,10 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
                 if (chosenSector != null) { b.put("sector", chosenSector.optString("name")); b.put("ssid", chosenSector.optString("ssid")); }
                 if (sig != null) b.put("signal", sig);
                 if (ccq != null) b.put("ccq", ccq);
-                if (here != null) { b.put("lat", here.getLatitude()); b.put("lng", here.getLongitude()); }
+                Location loc = sendLoc();
+                if (loc != null) { b.put("lat", loc.getLatitude()); b.put("lng", loc.getLongitude()); b.put("accuracy", Math.round(loc.getAccuracy())); }
                 if (!antennaMacs.isEmpty()) b.put("macs", new JSONArray(antennaMacs));
+                if (antennaModel != null && !antennaModel.isEmpty()) b.put("antenna_model", antennaModel);
                 b.put("device", Build.MANUFACTURER + " " + Build.MODEL);
             } catch (Exception ignored) { }
             for (int i = 0; i < 18; i++) {

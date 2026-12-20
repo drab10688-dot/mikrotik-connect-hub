@@ -91,7 +91,7 @@ techsRouter.get('/options', async (req: AuthRequest, res: Response) => {
 
 // ─── Técnicos ──────────────────────────────────────────────────────────
 const PUBLIC_COLS = `id, name, username, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, created_at, last_login_at, (pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set,
-  (logo IS NOT NULL) AS has_logo, logo_updated, antennas, can_payments, payment_orgs`;
+  (logo IS NOT NULL) AS has_logo, logo_updated, antennas, can_payments, payment_orgs, orgs, can_kits`;
 
 // Datos de acceso a las antenas del técnico: la clave va cifrada y nunca sale al panel
 interface TechAntenna { brand: 'ubiquiti' | 'mikrotik'; ip: string; user: string; api_port: number | null; pass_enc: string | null }
@@ -140,6 +140,8 @@ interface TechInput {
   name: string; username: string; active: boolean; um_device_id: string | null; um_customer: string | null;
   ip_ranges: string; crm_org_id: number | null; crm_org_name: string | null; plan_map: { plan_id: number; plan_name: string; profile: string }[];
   can_payments: boolean; payment_orgs: number[];
+  orgs: { org_id: number | null; org_name: string | null; plan_map: { plan_id: number; plan_name: string; profile: string }[] }[];
+  can_kits: boolean;
 }
 
 async function validate(t: string, b: any): Promise<{ ok: true; v: TechInput } | { ok: false; error: string }> {
@@ -153,16 +155,28 @@ async function validate(t: string, b: any): Promise<{ ok: true; v: TechInput } |
   if (umCustomer && !/^[A-Za-z0-9._@-]+$/.test(umCustomer)) return { ok: false, error: 'Customer del User Manager inválido' };
   const r = parseRanges(String(b?.ip_ranges || ''));
   if ('error' in r) return { ok: false, error: r.error };
-  const orgId = b?.crm_org_id != null && b.crm_org_id !== '' ? Number(b.crm_org_id) : null;
-  if (orgId !== null && (!Number.isInteger(orgId) || orgId <= 0)) return { ok: false, error: 'Organización inválida' };
-  const map = (Array.isArray(b?.plan_map) ? b.plan_map : [])
+  const cleanMap = (list: any) => (Array.isArray(list) ? list : [])
     .map((m: any) => ({ plan_id: Number(m?.plan_id), plan_name: String(m?.plan_name || '').slice(0, 120), profile: String(m?.profile || '').trim().slice(0, 64) }))
     .filter((m: any) => Number.isInteger(m.plan_id) && m.plan_id > 0 && m.profile);
-  if (map.length > 100) return { ok: false, error: 'Demasiados planes' };
+  // Varias organizaciones (cada una con sus planes); los clientes viejos del panel mandan una sola
+  const rawOrgs = Array.isArray(b?.orgs) ? b.orgs
+    : (b?.crm_org_id || (Array.isArray(b?.plan_map) && b.plan_map.length)) ? [{ org_id: b.crm_org_id, org_name: b.crm_org_name, plan_map: b.plan_map }] : [];
+  if (rawOrgs.length > 20) return { ok: false, error: 'Máximo 20 organizaciones por técnico' };
+  const orgs: TechInput['orgs'] = [];
+  for (const o of rawOrgs) {
+    const id = o?.org_id != null && o.org_id !== '' ? Number(o.org_id) : null;
+    if (id !== null && (!Number.isInteger(id) || id <= 0)) return { ok: false, error: 'Organización inválida' };
+    if (orgs.some((x) => x.org_id === id)) continue;
+    const pm = cleanMap(o?.plan_map);
+    if (pm.length > 100) return { ok: false, error: 'Demasiados planes en una organización' };
+    orgs.push({ org_id: id, org_name: o?.org_name ? String(o.org_name).slice(0, 120) : null, plan_map: pm });
+  }
+  const orgId = orgs[0]?.org_id ?? null;
+  const map = orgs[0]?.plan_map ?? [];
   return {
     ok: true,
     v: { name, username, active: b?.active !== false, um_device_id: umDevice, um_customer: umCustomer, ip_ranges: (r as { text: string }).text,
-      crm_org_id: orgId, crm_org_name: b?.crm_org_name ? String(b.crm_org_name).slice(0, 120) : null, plan_map: map,
+      crm_org_id: orgId, crm_org_name: orgs[0]?.org_name ?? null, plan_map: map, orgs, can_kits: b?.can_kits === true,
       can_payments: b?.can_payments === true,
       payment_orgs: (Array.isArray(b?.payment_orgs) ? b.payment_orgs : []).map(Number).filter((n: number) => Number.isInteger(n) && n > 0).slice(0, 50) },
   };
@@ -193,10 +207,11 @@ techsRouter.post('/', async (req: AuthRequest, res: Response) => {
     if ('error' in an) return res.status(400).json({ error: an.error });
     const { rows } = await pool.query(
       `INSERT INTO tech_installers (tenant_id, name, username, pass_hash, active, um_device_id, um_customer, ip_ranges, crm_org_id, crm_org_name, plan_map, pppoe_pass_enc, antennas,
-                                   can_payments, payment_orgs)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING ${PUBLIC_COLS}`,
+                                   can_payments, payment_orgs, orgs, can_kits)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17) RETURNING ${PUBLIC_COLS}`,
       [t, v.name, v.username, await bcrypt.hash(pass, 12), v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name, JSON.stringify(v.plan_map),
-        pp.keep ? null : (pp as { enc: string | null }).enc, JSON.stringify((an as { list: TechAntenna[] }).list), v.can_payments, v.payment_orgs]
+        pp.keep ? null : (pp as { enc: string | null }).enc, JSON.stringify((an as { list: TechAntenna[] }).list), v.can_payments, v.payment_orgs,
+        JSON.stringify(v.orgs), v.can_kits]
     );
     res.json({ data: pub(rows[0]) });
   } catch (e: any) {
@@ -221,13 +236,13 @@ techsRouter.put('/:id', async (req: AuthRequest, res: Response) => {
     const an = parseAntennas(req.body, cur[0].antennas || []);
     if ('error' in an) return res.status(400).json({ error: an.error });
     const { rows } = await pool.query(
-      `UPDATE tech_installers SET antennas = $15, can_payments = $16, payment_orgs = $17, name=$3, username=$4, active=$5, um_device_id=$6, um_customer=$7, ip_ranges=$8, crm_org_id=$9,
+      `UPDATE tech_installers SET antennas = $15, can_payments = $16, payment_orgs = $17, orgs = $18, can_kits = $19, name=$3, username=$4, active=$5, um_device_id=$6, um_customer=$7, ip_ranges=$8, crm_org_id=$9,
               crm_org_name=$10, plan_map=$11, pass_hash = COALESCE($12, pass_hash),
               pppoe_pass_enc = CASE WHEN $13 THEN pppoe_pass_enc ELSE $14 END
         WHERE id = $1 AND tenant_id = $2 RETURNING ${PUBLIC_COLS}`,
       [req.params.id, t, v.name, v.username, v.active, v.um_device_id, v.um_customer, v.ip_ranges, v.crm_org_id, v.crm_org_name,
         JSON.stringify(v.plan_map), pass ? await bcrypt.hash(pass, 12) : null, pp.keep, pp.keep ? null : (pp as { enc: string | null }).enc,
-        JSON.stringify((an as { list: TechAntenna[] }).list), v.can_payments, v.payment_orgs]
+        JSON.stringify((an as { list: TechAntenna[] }).list), v.can_payments, v.payment_orgs, JSON.stringify(v.orgs), v.can_kits]
     );
     if (!rows[0]) return res.status(404).json({ error: 'Técnico no encontrado' });
     res.json({ data: pub(rows[0]) });

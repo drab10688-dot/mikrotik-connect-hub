@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express';
 import jwt from 'jsonwebtoken';
 import { AuthRequest, verifyDeviceAccess } from '../middleware/auth';
 import { pool } from '../lib/db';
-import { ensureL2tpTargetRoute } from '../lib/l2tp';
+import { ensureL2tpTargetRoute, tunnelIfc, pingVia } from '../lib/l2tp';
 import { isolateBrowser } from '../lib/browser-fw';
 import { userCanSection } from './isp';
 import { NetworkScope, networkScopeFor, ipAllowed, ipInCidr, parseCidr, splitNetworks } from '../lib/networks';
@@ -162,7 +162,8 @@ export async function resolveTenant(req: AuthRequest, mikrotikId?: string): Prom
 }
 
 export async function prepareTenantRoute(tenantId: string | null, targetIp: string, sourceIp: string | null, mikrotikId?: string): Promise<boolean> {
-  let tunnelIp: string | undefined;
+  // Candidatos: el túnel del MikroTik elegido y luego los routers del ISP que declaran la red.
+  const cands: string[] = [];
   if (mikrotikId) {
     const { rows } = await pool.query(
       `SELECT p.tunnel_ip
@@ -172,27 +173,32 @@ export async function prepareTenantRoute(tenantId: string | null, targetIp: stri
         LIMIT 1`,
       [mikrotikId],
     );
-    tunnelIp = rows[0]?.tunnel_ip;
-  } else {
-    // Sin MikroTik: el túnel es el del router que declaró la red de la IP.
-    const { rows } = await pool.query(
-      `SELECT tunnel_ip, onu_networks
-         FROM tenant_vpn_peers
-        WHERE ($1::uuid IS NULL OR tenant_id = $1)
-          AND COALESCE(is_active, true) = true AND tunnel_ip IS NOT NULL
-        ORDER BY updated_at DESC NULLS LAST, created_at DESC`,
-      [tenantId],
-    );
-    const owner = rows.find((r: any) =>
-      splitNetworks(r.onu_networks).some((n) => {
-        const c = parseCidr(n);
-        return !!c && ipInCidr(targetIp, c);
-      }),
-    );
-    tunnelIp = (owner || rows[0])?.tunnel_ip;
+    if (rows[0]?.tunnel_ip) cands.push(String(rows[0].tunnel_ip));
   }
-  if (!tunnelIp) return false;
-  return ensureL2tpTargetRoute(String(tunnelIp), targetIp, sourceIp || undefined);
+  const { rows } = await pool.query(
+    `SELECT tunnel_ip, onu_networks
+       FROM tenant_vpn_peers
+      WHERE ($1::uuid IS NULL OR tenant_id = $1)
+        AND COALESCE(is_active, true) = true AND tunnel_ip IS NOT NULL
+      ORDER BY updated_at DESC NULLS LAST, created_at DESC`,
+    [tenantId],
+  );
+  const owners = rows.filter((r: any) =>
+    splitNetworks(r.onu_networks).some((n) => {
+      const c = parseCidr(n);
+      return !!c && ipInCidr(targetIp, c);
+    }),
+  ).map((r: any) => String(r.tunnel_ip));
+  for (const t of owners) if (!cands.includes(t)) cands.push(t);
+  if (!cands.length && rows[0]?.tunnel_ip) cands.push(String(rows[0].tunnel_ip));
+  if (!cands.length) return false;
+  // Solo los conectados; si la misma red está en varios routers, el que responde a esa IP
+  const up = (await Promise.all(cands.map(async (t) => ((await tunnelIfc(t)) ? t : null)))).filter(Boolean) as string[];
+  let pick = up[0] || cands[0];
+  if (up.length > 1 && !(mikrotikId && up[0] === cands[0])) {
+    for (const t of up) { if (await pingVia(t, targetIp)) { pick = t; break; } }
+  }
+  return ensureL2tpTargetRoute(pick, targetIp, sourceIp || undefined);
 }
 
 /** Rol e ISP de un usuario (para escritorios creados desde Nginx, sin req.tenantId). */

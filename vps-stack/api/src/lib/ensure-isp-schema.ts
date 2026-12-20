@@ -725,6 +725,11 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
     `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS logo BYTEA`,
     `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS antennas JSONB NOT NULL DEFAULT '[]'`,
     `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS can_payments BOOLEAN NOT NULL DEFAULT false`,
+    // Varias organizaciones del CRM por técnico, cada una con sus planes y perfiles del User Manager
+    `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS orgs JSONB NOT NULL DEFAULT '[]'`,
+    `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS can_kits BOOLEAN NOT NULL DEFAULT false`,
+    `UPDATE tech_installers SET orgs = jsonb_build_array(jsonb_build_object('org_id', crm_org_id, 'org_name', crm_org_name, 'plan_map', plan_map))
+      WHERE orgs = '[]'::jsonb AND (crm_org_id IS NOT NULL OR plan_map <> '[]'::jsonb)`,
     `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS payment_orgs INTEGER[] NOT NULL DEFAULT '{}'`,
     `CREATE TABLE IF NOT EXISTS tech_payments (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -913,6 +918,12 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
     `CREATE INDEX IF NOT EXISTS install_kits_t ON install_kits (tenant_id, created_at DESC)`,
     // Clave PPPoE del kit, cifrada (la app la escribe en la antena; nunca se muestra)
     `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS pppoe_pass_enc TEXT`,
+    `ALTER TABLE tech_registrations ADD COLUMN IF NOT EXISTS crm_org_id INTEGER`,
+    `ALTER TABLE tech_registrations ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'tech'`,
+    `ALTER TABLE tech_registrations ADD COLUMN IF NOT EXISTS kit_id UUID`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS reg_id UUID`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS tech_id UUID`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS require_gps BOOLEAN NOT NULL DEFAULT false`,
     // Códigos de 6 números para que un cliente con servicio alinee su antena
     `CREATE TABLE IF NOT EXISTS install_align_codes (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

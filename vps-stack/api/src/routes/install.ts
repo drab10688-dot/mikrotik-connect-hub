@@ -39,29 +39,8 @@ function newCode(): string {
 const str = (v: any, max = 200) => (v === undefined || v === null || v === '' ? null : String(v).trim().slice(0, max));
 const num = (v: any) => (v === undefined || v === null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
 
-// ─── Clave PPPoE del kit: cifrada en la base (AES-256-GCM) ─────────────
-function kitKey(): Buffer {
-  const s = process.env.JWT_SECRET;
-  if (!s) throw new Error('Falta JWT_SECRET en el servidor');
-  return crypto.createHash('sha256').update('omnisync-kit-pppoe:' + s).digest();
-}
-
-function seal(plain: string): string {
-  const iv = crypto.randomBytes(12);
-  const c = crypto.createCipheriv('aes-256-gcm', kitKey(), iv);
-  const enc = Buffer.concat([c.update(plain, 'utf8'), c.final()]);
-  return 'v1:' + Buffer.concat([iv, c.getAuthTag(), enc]).toString('base64');
-}
-
-function unseal(v: string | null): string | null {
-  if (!v || !v.startsWith('v1:')) return null;
-  try {
-    const b = Buffer.from(v.slice(3), 'base64');
-    const d = crypto.createDecipheriv('aes-256-gcm', kitKey(), b.subarray(0, 12));
-    d.setAuthTag(b.subarray(12, 28));
-    return Buffer.concat([d.update(b.subarray(28)), d.final()]).toString('utf8');
-  } catch { return null; }
-}
+import { seal, unseal } from '../lib/kit-seal';
+import { createClientKit, finishClientKit, cleanKitClient } from '../lib/tech-register';
 
 /** Clave nueva del formulario: vacío = no cambiar (undefined), "-" = borrar (null). */
 function passInput(v: any): string | null | undefined {
@@ -181,9 +160,11 @@ installRouter.delete('/sectors/:id', async (req: AuthRequest, res: Response) => 
 installRouter.get('/kits', async (req: AuthRequest, res: Response) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, code, brand, model, mac, antenna_ip, pppoe_user, (pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set,
-              client_name, client_phone, notes, status, created_at, assigned_at, started_at, done_at, progress, result
-         FROM install_kits WHERE ($1 OR tenant_id IS NOT DISTINCT FROM $2) ORDER BY created_at DESC LIMIT 300`,
+      `SELECT k.id, k.code, k.brand, k.model, k.mac, k.antenna_ip, k.pppoe_user, (k.pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set,
+              k.client_name, k.client_phone, k.notes, k.status, k.created_at, k.assigned_at, k.started_at, k.done_at, k.progress, k.result,
+              k.reg_id, r.ref AS reg_ref, r.status AS reg_status, r.last_error AS reg_error, r.plan_name AS reg_plan, r.tech_name AS reg_tech
+         FROM install_kits k LEFT JOIN tech_registrations r ON r.id = k.reg_id
+        WHERE ($1 OR k.tenant_id IS NOT DISTINCT FROM $2) ORDER BY k.created_at DESC LIMIT 300`,
       [scopeAll(req), tenantOf(req)]);
     res.json({ data: rows });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -234,6 +215,23 @@ installRouter.put('/kits/:id', async (req: AuthRequest, res: Response) => {
        passMode, passMode === 'set' ? p : null]);
     if (!rowCount) return res.status(404).json({ error: 'Kit no encontrado' });
     res.json({ data: { ok: true } });
+  } catch (e: any) { res.status(400).json({ error: e.message }); }
+});
+
+/** Kit que también crea al cliente (User Manager + CRM) a nombre de un técnico. */
+installRouter.post('/kits/with-client', async (req: AuthRequest, res: Response) => {
+  try {
+    const b = req.body || {};
+    const { rows: tr } = await pool.query(`SELECT * FROM tech_installers WHERE id = $1 AND ($2::boolean OR tenant_id IS NOT DISTINCT FROM $3)`,
+      [String(b.tech_id || ''), scopeAll(req), tenantOf(req)]);
+    if (!tr[0]) return res.status(400).json({ error: 'Escoge el técnico o socio' });
+    const cl = cleanKitClient(b.client || {});
+    if (!cl.ok) return res.status(400).json({ error: (cl as { error: string }).error });
+    const out = await createClientKit({
+      tech: tr[0], orgId: b.org_id ? Number(b.org_id) : null, planId: Number(b.plan_id), client: (cl as { client: any }).client,
+      brand: b.brand === 'mikrotik' ? 'mikrotik' : 'ubiquiti', createdBy: req.userId || null,
+    });
+    res.json({ data: { id: out.kit?.id, code: out.kit?.code, ref: out.ref, error: out.error } });
   } catch (e: any) { res.status(400).json({ error: e.message }); }
 });
 
@@ -417,6 +415,7 @@ installPublicRouter.get('/:code', async (req: Request, res: Response) => {
     res.json({
       data: {
         ...base, antenna,
+        require_gps: !!kit.require_gps,
         pppoe: kit.pppoe_user && pass ? { user: kit.pppoe_user, pass } : null,
         sectors: sectors.map((r: any) => ({ ...r, wifi_key: r.wifi_key || generalKey })),
       },
@@ -568,7 +567,7 @@ installPublicRouter.post('/:code/finish', async (req: Request, res: Response) =>
     const b = req.body || {};
     const result = {
       sector: str(b.sector, 80), ssid: str(b.ssid, 32), signal: num(b.signal), ccq: num(b.ccq), lat: num(b.lat), lng: num(b.lng),
-      device: str(b.device, 120), macs: macList(b.macs),
+      device: str(b.device, 120), macs: macList(b.macs), antenna_model: str(b.antenna_model, 60), accuracy: num(b.accuracy),
     };
     const online = await pppoeOnline(kit.tenant_id, kit.pppoe_user);
     if (!online) {
@@ -577,9 +576,19 @@ installPublicRouter.post('/:code/finish', async (req: Request, res: Response) =>
       return res.json({ data: { online: false } });
     }
     await pool.query(`UPDATE install_kits SET status='done', done_at=now(), result=$2 WHERE id=$1`, [kit.id, result]);
+    // Kit con cliente: antena en UISP (corte) y ubicación en el CRM, en segundo plano
+    if (kit.reg_id) {
+      finishClientKit(kit.reg_id, {
+        macs: result.macs, brand: kit.brand, model: result.antenna_model || kit.model || null, signal: result.signal,
+        sector: result.sector || result.ssid || null, lat: result.lat, lng: result.lng, accuracy: result.accuracy,
+      }).then((out) => {
+        if (out?.error) notifyIsp(kit.tenant_id, `⚠️ Kit ${kit.code} (${kit.client_name || kit.pppoe_user}) conectó, pero falta: ${out.error}. Reintenta en Omnisync → Técnicos → Registros.`).catch(() => undefined);
+      }).catch(() => undefined);
+    }
     const who = kit.client_name || kit.pppoe_user;
     notifyIsp(kit.tenant_id, `✅ Autoinstalación completa: ${who} (${kit.pppoe_user})\nSector: ${result.sector || result.ssid || '—'} · señal ${result.signal ?? '—'} dBm` +
-      (result.lat && result.lng ? `\nUbicación: https://maps.google.com/?q=${result.lat},${result.lng}` : '')).catch(() => undefined);
+      (result.macs[0] ? `\nMAC: ${result.macs[0].replace(/(..)(?!$)/g, '$1:')}${result.antenna_model ? ` · ${result.antenna_model}` : ''}` : '') +
+      (result.lat && result.lng ? `\nUbicación: https://maps.google.com/?q=${result.lat},${result.lng}${result.accuracy != null ? ` (±${Math.round(result.accuracy)} m)` : ''}` : '\n⚠️ Sin ubicación GPS')).catch(() => undefined);
     res.json({ data: { online: true } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

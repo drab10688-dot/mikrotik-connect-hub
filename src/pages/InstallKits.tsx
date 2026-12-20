@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import QRCode from "qrcode";
-import { installApi } from "@/lib/api-client";
+import { installApi, techsApi } from "@/lib/api-client";
 import { Sidebar } from "@/components/dashboard/Sidebar";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -61,6 +61,116 @@ async function printKits(kits: any[], ispName: string) {
   w.document.close();
 }
 
+// ─── Kit que también crea al cliente ───────────────────────────────────
+const EMPTY_CLIENT = { first_name: "", last_name: "", cedula: "", phone: "", email: "", address: "", city: "" };
+
+function kitMessage(code: string, client: string, isp: string) {
+  const app = `${window.location.origin}/descargas/cambio-clave-wifi.apk`;
+  return `Hola ${client}, este es el código para instalar tu internet de ${isp}: *${code}*\n\n` +
+    `1. Descarga la app: ${app}\n2. Abre "Instalar mi antena" y escribe el código, o abre: ${kitUrl(code)}\n` +
+    `3. La app te pide la ubicación (enciende el GPS) y te guía para apuntar la antena.`;
+}
+
+function ClientKitDialog({ open, onClose, ispName }: { open: boolean; onClose: () => void; ispName: string }) {
+  const qc = useQueryClient();
+  const [f, setF] = useState<any>({ tech_id: "", org_id: "", plan_id: "", brand: "ubiquiti", client: { ...EMPTY_CLIENT } });
+  const [made, setMade] = useState<any | null>(null);
+  useEffect(() => { if (open) { setF({ tech_id: "", org_id: "", plan_id: "", brand: "ubiquiti", client: { ...EMPTY_CLIENT } }); setMade(null); } }, [open]);
+  const { data: techs = [] } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list(), enabled: open });
+  const tech = techs.find((t: any) => t.id === f.tech_id);
+  const orgs: any[] = tech ? ((tech.orgs && tech.orgs.length) ? tech.orgs : [{ org_id: tech.crm_org_id, org_name: tech.crm_org_name, plan_map: tech.plan_map || [] }]) : [];
+  const org = orgs.find((o) => String(o.org_id ?? "") === String(f.org_id)) || (orgs.length === 1 ? orgs[0] : null);
+  const setC = (k: string) => (e: any) => setF({ ...f, client: { ...f.client, [k]: e.target.value } });
+  const save = useMutation({
+    mutationFn: () => installApi.createClientKit({ ...f, org_id: org?.org_id ?? null, plan_id: Number(f.plan_id) }),
+    onSuccess: (r: any) => {
+      qc.invalidateQueries({ queryKey: ["install-kits"] });
+      setMade({ ...r, client: `${f.client.first_name} ${f.client.last_name}`.trim(), phone: f.client.phone });
+      if (r?.error) toast.warning(`Kit creado, pero falta: ${r.error}`); else toast.success("Kit y cliente creados");
+    },
+    onError: (e: any) => toast.error(e?.message || "No se pudo crear"),
+  });
+  const msg = made?.code ? kitMessage(made.code, made.client, ispName) : "";
+  return (
+    <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+        <DialogHeader><DialogTitle>{made ? `Kit ${made.code || ""}` : "Nuevo kit con cliente"}</DialogTitle></DialogHeader>
+        {made ? (
+          <div className="space-y-3">
+            <div className="rounded-md border bg-muted p-3 text-center font-mono text-3xl font-bold tracking-widest">{made.code}</div>
+            <p className="text-sm text-muted-foreground">
+              Ya se creó el usuario en el User Manager y el cliente con su servicio en el CRM ({made.ref}).
+              La antena en UISP se crea sola cuando el cliente instale y su internet conecte.
+            </p>
+            {made.error && <p className="text-sm text-amber-600">Falta: {made.error}. Reintenta desde Técnicos → Registros.</p>}
+            <textarea className="h-32 w-full rounded-md border p-2 text-sm" readOnly value={msg} />
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" onClick={() => { navigator.clipboard.writeText(msg); toast.success("Copiado"); }}><Copy className="mr-2 h-4 w-4" /> Copiar</Button>
+              {made.phone && (
+                <Button onClick={() => window.open(`https://wa.me/${waPhone(made.phone)}?text=${encodeURIComponent(msg)}`, "_blank")}>
+                  <MessageCircle className="mr-2 h-4 w-4" /> WhatsApp
+                </Button>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2 space-y-1">
+              <Label>Técnico o socio</Label>
+              <Select value={f.tech_id} onValueChange={(v) => setF({ ...f, tech_id: v, org_id: "", plan_id: "" })}>
+                <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
+                <SelectContent>{techs.filter((t: any) => t.active).map((t: any) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent>
+              </Select>
+              <p className="text-xs text-muted-foreground">Se usan su User Manager, su customer, su clave PPPoE y su rango de IP.</p>
+            </div>
+            {orgs.length > 1 && (
+              <div className="col-span-2 space-y-1">
+                <Label>Organización</Label>
+                <Select value={String(f.org_id)} onValueChange={(v) => setF({ ...f, org_id: v, plan_id: "" })}>
+                  <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
+                  <SelectContent>{orgs.map((o) => <SelectItem key={String(o.org_id)} value={String(o.org_id ?? "")}>{o.org_name || `#${o.org_id}`}</SelectItem>)}</SelectContent>
+                </Select>
+              </div>
+            )}
+            <div className="space-y-1">
+              <Label>Plan</Label>
+              <Select value={String(f.plan_id)} onValueChange={(v) => setF({ ...f, plan_id: v })} disabled={!org}>
+                <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
+                <SelectContent>{(org?.plan_map || []).map((p: any) => <SelectItem key={p.plan_id} value={String(p.plan_id)}>{p.plan_name}</SelectItem>)}</SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1">
+              <Label>Marca de la antena</Label>
+              <Select value={f.brand} onValueChange={(v) => setF({ ...f, brand: v })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="ubiquiti">Ubiquiti (airMAX)</SelectItem><SelectItem value="mikrotik">MikroTik</SelectItem></SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1"><Label>Nombre</Label><Input value={f.client.first_name} onChange={setC("first_name")} /></div>
+            <div className="space-y-1"><Label>Apellido</Label><Input value={f.client.last_name} onChange={setC("last_name")} /></div>
+            <div className="space-y-1"><Label>Cédula</Label><Input value={f.client.cedula} onChange={setC("cedula")} /></div>
+            <div className="space-y-1"><Label>Teléfono (WhatsApp)</Label><Input value={f.client.phone} onChange={setC("phone")} /></div>
+            <div className="col-span-2 space-y-1"><Label>Dirección</Label><Input value={f.client.address} onChange={setC("address")} /></div>
+            <div className="space-y-1"><Label>Ciudad / vereda</Label><Input value={f.client.city} onChange={setC("city")} /></div>
+            <div className="space-y-1"><Label>Correo (opcional)</Label><Input value={f.client.email} onChange={setC("email")} /></div>
+            <p className="col-span-2 text-xs text-muted-foreground">
+              Al crear: usuario PPPoE en el User Manager, cliente y servicio en el CRM. Cuando el cliente instale con la app
+              (con GPS obligatorio), se lee la MAC y se crea la antena en UISP para el corte.
+            </p>
+          </div>
+        )}
+        <DialogFooter>
+          {made ? <Button onClick={onClose}>Cerrar</Button> : (
+            <Button onClick={() => save.mutate()} disabled={save.isPending || !f.tech_id || !f.plan_id}>
+              <Save className="mr-2 h-4 w-4" /> Crear kit y cliente
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 // ─── Kits ──────────────────────────────────────────────────────────────
 const EMPTY_KIT = { brand: "ubiquiti", model: "", mac: "", antenna_ip: "", pppoe_user: "", pppoe_pass: "", client_name: "", client_phone: "", notes: "" };
 
@@ -115,6 +225,7 @@ function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
 function KitsTab({ ispName }: { ispName: string }) {
   const qc = useQueryClient();
   const [edit, setEdit] = useState<any | null>(null);
+  const [withClient, setWithClient] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const { data: kits = [] } = useQuery({ queryKey: ["install-kits"], queryFn: () => installApi.kits(), refetchInterval: 15_000 });
   const status = useMutation({
@@ -137,7 +248,8 @@ function KitsTab({ ispName }: { ispName: string }) {
           <Button variant="outline" disabled={!chosen.length} onClick={() => printKits(chosen, ispName)}>
             <Printer className="mr-2 h-4 w-4" /> Imprimir {chosen.length ? `(${chosen.length})` : ""}
           </Button>
-          <Button onClick={() => setEdit({ ...EMPTY_KIT })}><Plus className="mr-2 h-4 w-4" /> Nuevo kit</Button>
+          <Button variant="outline" onClick={() => setEdit({ ...EMPTY_KIT })}><Plus className="mr-2 h-4 w-4" /> Nuevo kit</Button>
+          <Button onClick={() => setWithClient(true)}><Plus className="mr-2 h-4 w-4" /> Kit con cliente</Button>
         </div>
       </CardHeader>
       <CardContent className="p-0">
@@ -155,6 +267,11 @@ function KitsTab({ ispName }: { ispName: string }) {
                     <span className="text-muted-foreground">{k.brand === "mikrotik" ? "MikroTik" : "Ubiquiti"} {k.model || ""}</span>
                     {k.pppoe_user && <span>· {k.client_name || ""} <span className="text-muted-foreground">({k.pppoe_user})</span></span>}
                     {k.pppoe_pass_set && k.status !== "done" && <Badge variant="outline">escribe PPPoE</Badge>}
+                    {k.reg_id && (
+                      <Badge variant="outline" title={k.reg_error || ""} className={k.reg_error ? "border-amber-500 text-amber-700" : k.reg_status === "online" ? "border-green-600 text-green-700" : ""}>
+                        {k.reg_ref} · {k.reg_tech}{k.reg_plan ? ` · ${k.reg_plan}` : ""} · {k.reg_error ? "falta algo" : k.reg_status === "online" ? "cliente completo" : "antena pendiente"}
+                      </Badge>
+                    )}
                     {info && (info.sector || info.signal != null) && (
                       <span className="text-muted-foreground">· {info.sector || ""} {info.signal != null ? `${info.signal} dBm` : ""} {k.status !== "done" && info.step ? `· ${info.step}` : ""}</span>
                     )}
@@ -177,6 +294,7 @@ function KitsTab({ ispName }: { ispName: string }) {
         )}
       </CardContent>
       <KitDialog kit={edit} onClose={() => setEdit(null)} />
+      <ClientKitDialog open={withClient} onClose={() => setWithClient(false)} ispName={ispName} />
     </Card>
   );
 }
