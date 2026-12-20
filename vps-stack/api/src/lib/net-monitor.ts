@@ -118,6 +118,30 @@ export async function notifyTelegram(tenantId: string | null, text: string): Pro
   }
 }
 
+/** Aviso con foto (pie de foto máx. 1024 caracteres; si es más largo va aparte). */
+export async function notifyTelegramPhoto(tenantId: string | null, text: string, photo: Buffer, mime: string): Promise<void> {
+  const settings = await loadAllSettings();
+  const targets = settings.filter((s) => s.enabled && s.telegram_token && s.telegram_chat && (s.tenant_id === tenantId || !s.tenant_id));
+  for (const t of targets) {
+    try {
+      const fd = new FormData();
+      fd.append('chat_id', t.telegram_chat!);
+      const short = text.length <= 1000;
+      if (short) { fd.append('caption', text); fd.append('parse_mode', 'HTML'); }
+      fd.append('photo', new Blob([new Uint8Array(photo)], { type: mime }), mime === 'image/png' ? 'mac.png' : 'mac.jpg');
+      const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(t.telegram_token!)}/sendPhoto`, {
+        method: 'POST', body: fd, signal: AbortSignal.timeout(30_000),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (!res.ok || data?.ok === false) throw new Error(data?.description || `Telegram respondió ${res.status}`);
+      if (!short) await sendTelegram(t.telegram_token!, t.telegram_chat!, text);
+    } catch (e: any) {
+      console.warn(`[MONITOR] Telegram foto: ${e.message}`);
+      await sendTelegram(t.telegram_token!, t.telegram_chat!, text).catch(() => undefined);
+    }
+  }
+}
+
 export async function sendTelegram(token: string, chat: string, text: string): Promise<void> {
   const res = await fetch(`https://api.telegram.org/bot${encodeURIComponent(token)}/sendMessage`, {
     method: 'POST',

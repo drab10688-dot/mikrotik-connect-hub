@@ -2,9 +2,10 @@ import { Router, Request, Response, NextFunction } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { pool } from '../lib/db';
-import { getUispConn, listInternetPlans, unsealSecret } from '../lib/uisp';
+import { getUispConn, listInternetPlans, unsealSecret, crm } from '../lib/uisp';
+import crypto from 'crypto';
 import { newRef, runRegistration } from '../lib/tech-register';
-import { pppoeOnline, pppoeTrace, notifyIsp, settingsRow } from './install';
+import { pppoeOnline, pppoeTrace, notifyIsp, notifyIspPhoto, settingsRow } from './install';
 
 /**
  * API de la app "Omnisync Técnico" (/api/public/tech). El técnico entra con
@@ -115,6 +116,8 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
     res.json({
       data: {
         logo_url: t.logo_mime ? `/api/public/tech/logo/${t.id}?v=${new Date(t.logo_updated || 0).getTime()}` : null,
+        can_payments: !!t.can_payments,
+        payment_methods: t.can_payments ? await payMethods(t.tenant_id) : [],
         name: t.name, isp: isp[0]?.name || '', support_phone: st?.support_phone || null, plans, antennas, missing,
         sectors: sectors.map((x: any) => ({
           name: x.name, ssid: x.ssid, kind: x.kind, tower: x.tower, latitude: x.latitude, longitude: x.longitude,
@@ -126,6 +129,11 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
 });
 
 const PHOTO_KINDS = new Set(['mac', 'cedula', 'recibo']);
+
+async function macPhotoId(regId: string): Promise<number | null> {
+  const { rows } = await pool.query(`SELECT id FROM tech_reg_photos WHERE reg_id = $1 AND kind = 'mac' ORDER BY id DESC LIMIT 1`, [regId]);
+  return rows[0] ? Number(rows[0].id) : null;
+}
 
 techPublicRouter.post('/registrations', techAuth, async (req: TechReq, res: Response) => {
   try {
@@ -173,7 +181,7 @@ techPublicRouter.post('/registrations', techAuth, async (req: TechReq, res: Resp
     const out = await runRegistration(id);
     const { rows: r } = await pool.query(`SELECT ref, pppoe_user, pppoe_pass_enc, ip FROM tech_registrations WHERE id = $1`, [id]);
     if (out.error) {
-      notifyIsp(t.tenant_id, `⚠️ Registro ${r[0].ref} de ${t.name} (${client.first_name} ${client.last_name}) quedó incompleto: ${out.error}. Revísalo en Omnisync → Técnicos.`).catch(() => undefined);
+      notifyIspPhoto(t.tenant_id, `⚠️ Registro ${r[0].ref} de ${t.name} (${client.first_name} ${client.last_name}) quedó incompleto: ${out.error}. Revísalo en Omnisync → Técnicos.`, await macPhotoId(id)).catch(() => undefined);
     }
     res.json({
       data: {
@@ -212,10 +220,10 @@ techPublicRouter.post('/registrations/:id/check', techAuth, async (req: TechReq,
       await pool.query(`UPDATE tech_registrations SET status = 'online', online_at = now() WHERE id = $1`, [reg.id]);
       const cl = reg.client || {};
       const pend = Object.entries(reg.steps || {}).filter(([, v]: any) => !v?.ok).map(([k]) => k);
-      notifyIsp(reg.tenant_id,
+      notifyIspPhoto(reg.tenant_id,
         `✅ Cliente instalado por ${reg.tech_name}: ${cl.first_name} ${cl.last_name} · ${reg.plan_name} · ${reg.pppoe_user} (${reg.ip})` +
         `${reg.sector ? ` · ${reg.sector}` : ''}${sig !== null ? ` ${sig} dBm` : ''}` +
-        (pend.length ? `\n⚠️ Falta: ${pend.join(', ')} (reintenta en Omnisync → Técnicos)` : '')).catch(() => undefined);
+        (pend.length ? `\n⚠️ Falta: ${pend.join(', ')} (reintenta en Omnisync → Técnicos)` : ''), await macPhotoId(reg.id)).catch(() => undefined);
     }
     res.json({ data: { online } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -229,7 +237,8 @@ techPublicRouter.post('/registrations/:id/report', techAuth, async (req: TechReq
     const trace = await pppoeTrace(reg.tenant_id, reg.pppoe_user);
     await pool.query(`UPDATE tech_registrations SET last_error = $2 WHERE id = $1`, [reg.id, `${detail} ${trace}`.trim().slice(0, 600)]);
     const cl = reg.client || {};
-    notifyIsp(reg.tenant_id, `🕓 Registro ${reg.ref} de ${reg.tech_name} (${cl.first_name} ${cl.last_name}) quedó pendiente: el PPPoE no conectó. ${detail} ${trace}`.trim()).catch(() => undefined);
+    notifyIspPhoto(reg.tenant_id, `🕓 Registro ${reg.ref} de ${reg.tech_name} (${cl.first_name} ${cl.last_name}) quedó pendiente: el PPPoE no conectó. ${detail} ${trace}`.trim(),
+      await macPhotoId(reg.id)).catch(() => undefined);
     res.json({ data: { ref: reg.ref } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
@@ -240,5 +249,113 @@ techPublicRouter.get('/registrations', techAuth, async (req: TechReq, res: Respo
       `SELECT id, ref, status, client->>'first_name' AS first_name, client->>'last_name' AS last_name, plan_name, ip, created_at, online_at, last_error
          FROM tech_registrations WHERE tech_id = $1 ORDER BY created_at DESC LIMIT 30`, [req.tech.id]);
     res.json({ data: { items: rows } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+
+// ─── Pagos registrados por el técnico (entran directo al CRM) ──────────
+const methodCache = new Map<string, { at: number; list: { id: string; name: string }[] }>();
+async function payMethods(tenantId: string): Promise<{ id: string; name: string }[]> {
+  const hit = methodCache.get(tenantId);
+  if (hit && Date.now() - hit.at < 600_000) return hit.list;
+  const c = await getUispConn(tenantId);
+  if (!c?.crmKey) return [];
+  const all = await crm(c, 'GET', '/payment-methods').catch(() => []);
+  // Lo que un técnico puede recibir en la calle
+  const list = (Array.isArray(all) ? all : [])
+    .filter((m: any) => m.visible !== false && !/paypal|stripe|tarjeta|cheque|ipay|mercado|authorize|card/i.test(m.name || ''))
+    .map((m: any) => ({ id: String(m.id), name: String(m.name) }));
+  methodCache.set(tenantId, { at: Date.now(), list });
+  return list;
+}
+
+function payOrgs(t: any): number[] {
+  const list = (Array.isArray(t.payment_orgs) ? t.payment_orgs : []).map(Number).filter((n: number) => n > 0);
+  return list.length ? list : t.crm_org_id ? [Number(t.crm_org_id)] : [];
+}
+
+function canPay(req: TechReq, res: Response): boolean {
+  if (!req.tech?.can_payments) { res.status(403).json({ error: 'No tienes permiso para registrar pagos' }); return false; }
+  return true;
+}
+
+const clientName = (x: any) => (x?.clientType === 2 && x?.companyName ? x.companyName : `${x?.firstName || ''} ${x?.lastName || ''}`.trim()) || `Cliente #${x?.id}`;
+
+/** Buscar cliente por ID de cliente (Custom ID del CRM), cédula o nombre; solo en sus organizaciones. */
+techPublicRouter.get('/clients', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    if (!canPay(req, res)) return;
+    const q = str(req.query.q, 60);
+    if (q.length < 3) return res.status(400).json({ error: 'Escribe al menos 3 letras o números' });
+    const c = await getUispConn(req.tech.tenant_id);
+    if (!c?.crmKey) return res.status(400).json({ error: 'Falta la conexión con UISP' });
+    const orgs = new Set(payOrgs(req.tech));
+    const found = new Map<number, any>();
+    if (/^[0-9A-Za-z-]+$/.test(q)) {
+      const byIdent = await crm(c, 'GET', `/clients?userIdent=${encodeURIComponent(q)}`).catch(() => []);
+      for (const x of Array.isArray(byIdent) ? byIdent : []) found.set(x.id, x);
+    }
+    if (!found.size) {
+      const byQuery = await crm(c, 'GET', `/clients?query=${encodeURIComponent(q)}&limit=30`).catch(() => []);
+      for (const x of Array.isArray(byQuery) ? byQuery : []) found.set(x.id, x);
+    }
+    const items = [...found.values()]
+      .filter((x) => !x.isArchived && !x.isLead && orgs.has(Number(x.organizationId)))
+      .slice(0, 10)
+      .map((x) => ({ id: x.id, name: clientName(x), ident: x.userIdent || null, outstanding: Number(x.accountOutstanding || 0),
+        address: x.fullAddress || x.street1 || '' }));
+    res.json({ data: { items } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+techPublicRouter.post('/payments', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    if (!canPay(req, res)) return;
+    const t = req.tech;
+    const clientId = Number(req.body?.client_id);
+    const amount = Math.round(Number(req.body?.amount) * 100) / 100;
+    const methodId = str(req.body?.method_id, 60);
+    const note = str(req.body?.note, 200);
+    if (!Number.isInteger(clientId) || clientId <= 0) return res.status(400).json({ error: 'Cliente inválido' });
+    if (!(amount >= 100 && amount <= 50_000_000)) return res.status(400).json({ error: 'Revisa el valor del pago' });
+    const methods = await payMethods(t.tenant_id);
+    const method = methods.find((m) => m.id === methodId);
+    if (!method) return res.status(400).json({ error: 'Escoge el medio de pago' });
+    const c = await getUispConn(t.tenant_id);
+    if (!c?.crmKey) return res.status(400).json({ error: 'Falta la conexión con UISP' });
+    const cl = await crm(c, 'GET', `/clients/${clientId}`);
+    if (!payOrgs(t).includes(Number(cl?.organizationId))) return res.status(403).json({ error: 'Ese cliente no es de tus organizaciones' });
+    // Mismo cliente, mismo valor, mismo técnico en los últimos 3 minutos: es el mismo pago enviado dos veces
+    const { rows: dup } = await pool.query(
+      `SELECT * FROM tech_payments WHERE tech_id = $1 AND crm_client_id = $2 AND amount = $3 AND created_at > now() - interval '3 minutes'
+        ORDER BY created_at DESC LIMIT 1`, [t.id, clientId, amount]);
+    let p = dup[0];
+    if (!p) {
+      const ref = 'P-' + crypto.randomBytes(4).toString('hex').slice(0, 6).toUpperCase();
+      const created = await crm(c, 'POST', '/payments', {
+        clientId, methodId, amount, applyToInvoicesAutomatically: true,
+        createdDate: new Date().toISOString().replace(/\.\d{3}Z$/, '+0000'),
+        note: `Recibido por ${t.name} con Omnisync (${ref})${note ? ` · ${note}` : ''}`,
+      });
+      const after = await crm(c, 'GET', `/clients/${clientId}`).catch(() => null);
+      const { rows } = await pool.query(
+        `INSERT INTO tech_payments (tenant_id, tech_id, tech_name, ref, crm_client_id, client_name, client_ident, amount, method_id, method_name,
+                                    note, crm_payment_id, outstanding_after)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
+        [t.tenant_id, t.id, t.name, ref, clientId, clientName(cl), cl.userIdent || null, amount, methodId, method.name, note || null,
+          Number(created?.id) || null, after ? Number(after.accountOutstanding || 0) : null]);
+      p = rows[0];
+      const money = (n: number) => '$' + Math.round(n).toLocaleString('es-CO');
+      notifyIsp(t.tenant_id, `💵 Pago recibido por ${t.name}: ${p.client_name}${p.client_ident ? ` (ID ${p.client_ident})` : ''} · ${money(amount)} en ${method.name}` +
+        `${p.outstanding_after != null ? ` · queda debiendo ${money(Number(p.outstanding_after))}` : ''} · ${p.ref}`).catch(() => undefined);
+    }
+    const { rows: isp } = await pool.query(`SELECT name FROM tenants WHERE id = $1`, [t.tenant_id]);
+    res.json({
+      data: {
+        ref: p.ref, client: p.client_name, ident: p.client_ident, amount: Number(p.amount), method: p.method_name,
+        payment_id: p.crm_payment_id, outstanding: p.outstanding_after != null ? Number(p.outstanding_after) : null,
+        at: p.created_at, tech: t.name, isp: isp[0]?.name || '',
+      },
+    });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

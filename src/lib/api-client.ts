@@ -488,6 +488,7 @@ export const techsApi = {
   retry: async (id: string) => unwrapData<any>(await apiPost<any>(`/techs/registrations/${id}/retry`, {})),
   setLogo: async (id: string, data: { data: string; mime: string }) => unwrapData<any>(await apiPut<any>(`/techs/${id}/logo`, data)),
   removeLogo: async (id: string) => unwrapData<any>(await apiDelete<any>(`/techs/${id}/logo`)),
+  payments: async () => unwrapArray<any>(await apiGet<any>('/techs/payments/list')),
 };
 
 export const installApi = {

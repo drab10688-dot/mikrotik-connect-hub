@@ -6,6 +6,8 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -318,6 +320,7 @@ public class TechActivity extends Activity implements LocationListener {
             w.setTextColor(Color.parseColor("#8a5300"));
         }
         button("Registrar cliente nuevo", true, v -> { resetDraft(); form(null); });
+        if (me.optBoolean("can_payments")) button("💵 Registrar pago", true, v -> payFind(null));
         final TextView list = text("Tus últimos registros", 17, true, DARK);
         final LinearLayout items = new LinearLayout(this);
         items.setOrientation(LinearLayout.VERTICAL);
@@ -479,7 +482,7 @@ public class TechActivity extends Activity implements LocationListener {
     private void takePhoto(String kind) {
         pendingKind = kind;
         Intent i = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
-        Uri out = TechFiles.uri(kind + ".jpg");
+        Uri out = TechFiles.uri(this, kind + ".jpg");
         i.putExtra(MediaStore.EXTRA_OUTPUT, out);
         i.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try { startActivityForResult(i, REQ_CAMERA); }
@@ -827,6 +830,7 @@ public class TechActivity extends Activity implements LocationListener {
         rt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         final TextView msg = para("");
         button("Reintentar", true, v -> retry(msg));
+        shareButtons();
         button("Ir al inicio", false, v -> home());
     }
 
@@ -885,6 +889,7 @@ public class TechActivity extends Activity implements LocationListener {
                 t.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
                 if (antenna != null) button("Volver a configurar la antena", false, v -> writePppoe());
                 button("Volver a comprobar", true, v -> verify());
+                shareButtons();
                 button("Ir al inicio", false, v -> home());
             });
         });
@@ -895,8 +900,230 @@ public class TechActivity extends Activity implements LocationListener {
         add(new Draw.Done(this));
         para(client.optString("first_name") + " " + client.optString("last_name") + " ya tiene internet con " + planName + ".");
         para("Código: " + ref);
+        shareButtons();
         button("Registrar otro cliente", true, v -> { resetDraft(); form(null); });
         button("Ir al inicio", false, v -> home());
+    }
+
+    // ── Compartir por WhatsApp / Telegram ──
+    /** Datos de la instalación (sin PPPoE) para mandar al grupo o al administrador. */
+    private String installText() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("📋 *Instalación ").append(me.optString("isp")).append("*\n");
+        sb.append("👤 ").append(client.optString("first_name")).append(" ").append(client.optString("last_name")).append("\n");
+        sb.append("🪪 CC ").append(client.optString("cedula")).append("\n");
+        sb.append("📱 ").append(client.optString("phone")).append("\n");
+        sb.append("🏠 ").append(client.optString("address"));
+        if (!client.optString("city").isEmpty()) sb.append(", ").append(client.optString("city"));
+        sb.append("\n📶 Plan: ").append(planName).append("\n");
+        if (!macs.isEmpty()) sb.append("📡 MAC: ").append(macs.get(0)).append("\n");
+        if (model != null) sb.append("🔧 Antena: ").append(model).append("\n");
+        if (sectorName != null) sb.append("🗼 Sector: ").append(sectorName).append("\n");
+        if (signal != null) sb.append("📈 Señal: ").append(signal).append(" dBm\n");
+        if (here != null) sb.append("📍 https://maps.google.com/?q=").append(String.format(Locale.US, "%.6f,%.6f", here.getLatitude(), here.getLongitude())).append("\n");
+        sb.append("👷 Técnico: ").append(me.optString("name")).append("\n");
+        if (ref != null) sb.append("🔖 Código: ").append(ref);
+        return sb.toString();
+    }
+
+    private Uri macPhotoUri() {
+        String b64 = photos.get("mac");
+        if (b64 == null) return null;
+        try {
+            java.io.File f = TechFiles.file(this, "compartir_mac.jpg");
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { o.write(Base64.decode(b64, Base64.DEFAULT)); }
+            return TechFiles.uri(this, "compartir_mac.jpg");
+        } catch (Exception e) { return null; }
+    }
+
+    private void shareButtons() {
+        button("Compartir por WhatsApp", false, v -> share(installText(), macPhotoUri(), true));
+        button("Compartir por Telegram u otra", false, v -> share(installText(), macPhotoUri(), false));
+    }
+
+    private void share(String text, Uri image, boolean whatsapp) {
+        Intent i = new Intent(Intent.ACTION_SEND);
+        i.putExtra(Intent.EXTRA_TEXT, text);
+        if (image != null) {
+            i.setType("image/jpeg");
+            i.putExtra(Intent.EXTRA_STREAM, image);
+            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } else i.setType("text/plain");
+        if (whatsapp) {
+            for (String pkg : new String[]{"com.whatsapp", "com.whatsapp.w4b"}) {
+                try { i.setPackage(pkg); startActivity(i); return; } catch (Exception ignored) { }
+            }
+            i.setPackage(null);
+            Toasts.show(this, "No encontré WhatsApp: escoge la aplicación");
+        }
+        startActivity(Intent.createChooser(i, "Compartir"));
+    }
+
+    // ── Pagos (entran directo al CRM) ──
+    private static String money(double v) { return "$" + String.format(new Locale("es", "CO"), "%,.0f", v).replace(',', '.'); }
+
+    private void payFind(String err) {
+        screen(0, "Registrar pago");
+        para("Busca al cliente por su ID de cliente, cédula o nombre.");
+        final EditText q = field("ID de cliente, cédula o nombre", InputType.TYPE_CLASS_TEXT, null);
+        final TextView msg = para(err == null ? "" : err);
+        if (err != null) msg.setTextColor(RED);
+        final LinearLayout items = new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        final Button go = button("Buscar", true, null);
+        box.addView(items);
+        go.setOnClickListener(v -> {
+            final String term = q.getText().toString().trim();
+            if (term.length() < 3) { error(msg, "Escribe al menos 3 letras o números"); return; }
+            go.setEnabled(false); msg.setTextColor(Color.DKGRAY); msg.setText("Buscando…"); items.removeAllViews();
+            bg(() -> {
+                try {
+                    final JSONArray arr = Net.tech("GET", "/clients?q=" + Uri.encode(term), null, token, 30000).optJSONArray("items");
+                    ui.post(() -> {
+                        go.setEnabled(true);
+                        if (arr == null || arr.length() == 0) { error(msg, "No encontré ese cliente en tus organizaciones"); return; }
+                        msg.setText(arr.length() == 1 ? "" : "Toca el cliente:");
+                        for (int i = 0; i < arr.length(); i++) {
+                            final JSONObject c = arr.optJSONObject(i);
+                            Button b = new Button(this);
+                            b.setAllCaps(false); b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                            b.setText(c.optString("name") + (c.isNull("ident") ? "" : "  ·  ID " + c.optString("ident"))
+                                    + "\nDebe: " + money(c.optDouble("outstanding", 0)) + (c.optString("address").isEmpty() ? "" : "  ·  " + c.optString("address")));
+                            b.setOnClickListener(x -> payForm(c, null));
+                            items.addView(b);
+                        }
+                        if (arr.length() == 1) payForm(arr.optJSONObject(0), null);
+                    });
+                } catch (Exception e) {
+                    final String m = msgOf(e);
+                    ui.post(() -> { go.setEnabled(true); error(msg, m); });
+                }
+            });
+        });
+        button("Ir al inicio", false, v -> home());
+    }
+
+    private void payForm(final JSONObject c, String err) {
+        screen(0, "Pago de " + c.optString("name"));
+        if (!c.isNull("ident")) para("ID de cliente: " + c.optString("ident"));
+        double owe = c.optDouble("outstanding", 0);
+        TextView d = text(owe > 0 ? "Debe " + money(owe) : "Está al día", 20, true, owe > 0 ? RED : GREEN);
+        d.setGravity(Gravity.CENTER);
+        final EditText amount = field("Valor recibido", InputType.TYPE_CLASS_NUMBER, owe > 0 ? String.valueOf(Math.round(owe)) : null);
+        text("Medio de pago", 15, true, DARK);
+        final RadioGroup rg = new RadioGroup(this);
+        JSONArray ms = me.optJSONArray("payment_methods");
+        for (int i = 0; ms != null && i < ms.length(); i++) {
+            JSONObject m = ms.optJSONObject(i);
+            RadioButton rb = new RadioButton(this);
+            rb.setText(m.optString("name")); rb.setTextSize(16); rb.setTag(m.optString("id")); rb.setId(View.generateViewId());
+            rg.addView(rb);
+            if (i == 0 || m.optString("name").toLowerCase(Locale.ROOT).contains("efectivo")) rb.setChecked(true);
+        }
+        box.addView(rg);
+        final EditText note = field("Nota (opcional)", InputType.TYPE_CLASS_TEXT, null);
+        final TextView msg = para(err == null ? "" : err);
+        if (err != null) msg.setTextColor(RED);
+        final Button go = button("Registrar pago", true, null);
+        go.setOnClickListener(v -> {
+            double val;
+            try { val = Double.parseDouble(amount.getText().toString().replaceAll("[^0-9]", "")); } catch (Exception e) { val = 0; }
+            RadioButton sel = rg.findViewById(rg.getCheckedRadioButtonId());
+            if (val < 100) { error(msg, "Escribe el valor recibido"); return; }
+            if (sel == null) { error(msg, "Escoge el medio de pago"); return; }
+            final double fv = val; final String mid = String.valueOf(sel.getTag()); final String mname = sel.getText().toString();
+            new android.app.AlertDialog.Builder(this)
+                    .setTitle("¿Registrar el pago?")
+                    .setMessage(money(fv) + " en " + mname + "\n" + c.optString("name") + "\n\nEntra de una vez al sistema.")
+                    .setPositiveButton("Sí, registrar", (dlg, w) -> {
+                        go.setEnabled(false); msg.setTextColor(Color.DKGRAY); msg.setText("Registrando…");
+                        bg(() -> {
+                            try {
+                                JSONObject b = new JSONObject().put("client_id", c.optInt("id")).put("amount", fv).put("method_id", mid)
+                                        .put("note", note.getText().toString().trim());
+                                final JSONObject r = Net.tech("POST", "/payments", b, token, 60000);
+                                ui.post(() -> payDone(r));
+                            } catch (Exception e) {
+                                final String m = msgOf(e);
+                                ui.post(() -> { go.setEnabled(true); error(msg, m); });
+                            }
+                        });
+                    })
+                    .setNegativeButton("Cancelar", null).show();
+        });
+        button("Buscar otro cliente", false, v -> payFind(null));
+    }
+
+    private String payText(JSONObject r) {
+        StringBuilder sb = new StringBuilder();
+        sb.append("🧾 *Soporte de pago ").append(r.optString("isp")).append("*\n");
+        sb.append("👤 ").append(r.optString("client")).append("\n");
+        if (!r.isNull("ident")) sb.append("🆔 ID de cliente: ").append(r.optString("ident")).append("\n");
+        sb.append("💵 Valor: ").append(money(r.optDouble("amount"))).append("\n");
+        sb.append("💳 Medio: ").append(r.optString("method")).append("\n");
+        if (!r.isNull("outstanding")) sb.append(r.optDouble("outstanding") > 0 ? "📌 Saldo pendiente: " + money(r.optDouble("outstanding")) : "✅ Queda al día").append("\n");
+        sb.append("📅 ").append(new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(new java.util.Date())).append("\n");
+        sb.append("👷 Recibió: ").append(r.optString("tech")).append("\n");
+        sb.append("🔖 ").append(r.optString("ref"));
+        return sb.toString();
+    }
+
+    /** Imagen del soporte (para que el cliente la guarde como comprobante). */
+    private Uri payImage(JSONObject r) {
+        try {
+            int w = 720, h = 980;
+            Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas cv = new Canvas(bm);
+            cv.drawColor(Color.WHITE);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            int y = 40;
+            if (techLogo != null) {
+                float sc = Math.min(400f / techLogo.getWidth(), 130f / techLogo.getHeight());
+                int lw = (int) (techLogo.getWidth() * sc), lh = (int) (techLogo.getHeight() * sc);
+                cv.drawBitmap(Bitmap.createScaledBitmap(techLogo, lw, lh, true), (w - lw) / 2f, y, p);
+                y += lh + 30;
+            }
+            p.setTextAlign(Paint.Align.CENTER); p.setColor(DARK); p.setTextSize(40); p.setTypeface(Typeface.DEFAULT_BOLD);
+            cv.drawText("Soporte de pago", w / 2f, y + 40, p); y += 70;
+            p.setTypeface(Typeface.DEFAULT); p.setTextSize(28); p.setColor(Color.GRAY);
+            cv.drawText(r.optString("isp"), w / 2f, y, p); y += 50;
+            p.setColor(GREEN); p.setTextSize(64); p.setTypeface(Typeface.DEFAULT_BOLD);
+            cv.drawText(money(r.optDouble("amount")), w / 2f, y + 50, p); y += 110;
+            p.setTextAlign(Paint.Align.LEFT); p.setTypeface(Typeface.DEFAULT);
+            String[][] rows = {
+                    {"Cliente", r.optString("client")},
+                    {"ID de cliente", r.isNull("ident") ? "—" : r.optString("ident")},
+                    {"Medio", r.optString("method")},
+                    {"Saldo", r.isNull("outstanding") ? "—" : r.optDouble("outstanding") > 0 ? money(r.optDouble("outstanding")) : "Al día"},
+                    {"Fecha", new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(new java.util.Date())},
+                    {"Recibió", r.optString("tech")},
+                    {"Código", r.optString("ref")},
+            };
+            for (String[] row : rows) {
+                p.setColor(Color.GRAY); p.setTextSize(26); cv.drawText(row[0], 60, y, p);
+                p.setColor(DARK); p.setTextSize(30);
+                String v = row[1].length() > 30 ? row[1].substring(0, 30) + "…" : row[1];
+                cv.drawText(v, 280, y, p);
+                y += 62;
+            }
+            java.io.File f = TechFiles.file(this, "soporte_pago.jpg");
+            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { bm.compress(Bitmap.CompressFormat.JPEG, 90, o); }
+            return TechFiles.uri(this, "soporte_pago.jpg");
+        } catch (Exception e) { return null; }
+    }
+
+    private void payDone(final JSONObject r) {
+        screen(0, "Pago registrado ✅");
+        add(new Draw.Done(this));
+        TextView v = text(money(r.optDouble("amount")) + " · " + r.optString("method"), 20, true, GREEN);
+        v.setGravity(Gravity.CENTER);
+        para(r.optString("client") + (r.isNull("ident") ? "" : "  ·  ID " + r.optString("ident")));
+        if (!r.isNull("outstanding")) para(r.optDouble("outstanding") > 0 ? "Saldo pendiente: " + money(r.optDouble("outstanding")) : "Queda al día");
+        para("Código: " + r.optString("ref"));
+        button("Enviar soporte por WhatsApp", true, x -> share(payText(r), payImage(r), true));
+        button("Compartir por Telegram u otra", false, x -> share(payText(r), payImage(r), false));
+        button("Registrar otro pago", false, x -> payFind(null));
+        button("Ir al inicio", false, x -> home());
     }
 
     /** Toast sin depender de la pantalla actual. */

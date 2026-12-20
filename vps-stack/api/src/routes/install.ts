@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import { Router, Request, Response } from 'express';
 import { pool } from '../lib/db';
 import { AuthRequest } from '../middleware/auth';
-import { notifyTelegram } from '../lib/net-monitor';
+import { notifyTelegram, notifyTelegramPhoto } from '../lib/net-monitor';
 import { notifyAdmin } from '../lib/whatsapp';
 
 /**
@@ -468,6 +468,19 @@ export async function pppoeTrace(tenantId: string | null, user: string | null): 
   return r.is_online
     ? `El usuario ${user} aparece conectado en ${r.name} (Caller ID ${r.caller_id || '—'}).`
     : `El usuario ${user} se vio por última vez en ${r.name}: conectó ${when(r.last_up)}, se desconectó ${when(r.last_down)}.`;
+}
+
+/** Igual que notifyIsp pero con la foto de la MAC de un registro del técnico (Telegram y WhatsApp). */
+export async function notifyIspPhoto(tenantId: string | null, plain: string, photoId: number | null) {
+  if (!photoId) return notifyIsp(tenantId, plain);
+  const { rows: ph } = await pool.query(`SELECT mime, data FROM tech_reg_photos WHERE id = $1`, [photoId]).catch(() => ({ rows: [] as any[] }));
+  if (!ph[0]) return notifyIsp(tenantId, plain);
+  const html = plain.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  notifyTelegramPhoto(tenantId, html, Buffer.from(ph[0].data), ph[0].mime).catch(() => undefined);
+  if (tenantId) {
+    const { rows } = await pool.query(`SELECT enable_whatsapp FROM tenants WHERE id = $1`, [tenantId]).catch(() => ({ rows: [] as any[] }));
+    if (rows[0]?.enable_whatsapp) notifyAdmin(tenantId, plain, null, { media: `techphoto:${photoId}` }).catch(() => undefined);
+  }
 }
 
 export async function notifyIsp(tenantId: string | null, plain: string) {

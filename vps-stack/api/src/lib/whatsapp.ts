@@ -854,7 +854,7 @@ async function setState(n: WaNumber, state: string, detail: string | null, numbe
  * administrador o sin ningún número conectado, no se envía (el panel igual lo muestra).
  */
 export async function notifyAdmin(tenantId: string, text: string, avoidNumberId: number | null = null,
-  opts: { to?: string | null; from?: WaNumber | null } = {}): Promise<boolean> {
+  opts: { to?: string | null; from?: WaNumber | null; media?: string | null } = {}): Promise<boolean> {
   let to = normalizePhone(opts.to);
   if (!to) {
     const { rows: st } = await pool.query(`SELECT admin_phone FROM wa_settings WHERE tenant_id = $1`, [tenantId]);
@@ -876,7 +876,7 @@ export async function notifyAdmin(tenantId: string, text: string, avoidNumberId:
     sender = rows[0] || null;
   }
   if (!sender || sender.connected_number === to) return false;
-  await enqueueImmediate(sender, to, 'system', text, null, 'admin');
+  await enqueueImmediate(sender, to, 'system', text, opts.media || null, 'admin');
   flushImmediate(sender).catch(() => undefined);
   return true;
 }
@@ -1336,7 +1336,13 @@ async function sendRow(s: WaSettings, n: WaNumber, m: any): Promise<{ ok: boolea
   const paced = m.kind === 'notice' || m.kind === 'invite' || m.kind === 'welcome';
   try {
     const delay = 1200 + Math.floor(Math.random() * 1800); // "escribiendo…" un momento: más natural
-    if (m.media === 'qr' && n.qr_image) {
+    const techPhoto = typeof m.media === 'string' && /^techphoto:\d+$/.test(m.media)
+      ? (await pool.query(`SELECT mime, data FROM tech_reg_photos WHERE id = $1`, [Number(m.media.slice(10))])).rows[0] : null;
+    if (techPhoto) {
+      await evo(`/message/sendMedia/${encodeURIComponent(n.instance_name)}`, 'POST',
+        { number: m.phone, mediatype: 'image', mimetype: techPhoto.mime, media: Buffer.from(techPhoto.data).toString('base64'),
+          fileName: 'mac.jpg', caption: text, delay }, 45_000);
+    } else if (m.media === 'qr' && n.qr_image) {
       const [, mime, b64] = n.qr_image.match(/^data:([^;]+);base64,(.+)$/) || [];
       await evo(`/message/sendMedia/${encodeURIComponent(n.instance_name)}`, 'POST',
         { number: m.phone, mediatype: 'image', mimetype: mime, media: b64, fileName: 'qr-pago.png', caption: text, delay }, 45_000);

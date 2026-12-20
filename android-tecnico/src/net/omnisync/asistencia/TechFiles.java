@@ -11,12 +11,11 @@ import java.io.FileNotFoundException;
 
 /**
  * Deja que la cámara escriba la foto a tamaño completo en un archivo privado
- * de la app (content://net.omnisync.tecnico.files/<nombre>.jpg), sin androidx.
+ * de la app (content://<paquete>.files/<nombre>.jpg), sin androidx. El paquete
+ * cambia en las apps con nombre e ícono propio de cada técnico.
  */
 public class TechFiles extends ContentProvider {
-    static final String AUTH = "net.omnisync.tecnico.files";
-
-    static Uri uri(String name) { return Uri.parse("content://" + AUTH + "/" + name); }
+    static Uri uri(android.content.Context c, String name) { return Uri.parse("content://" + c.getPackageName() + ".files/" + name); }
 
     static File file(android.content.Context c, String name) {
         File dir = new File(c.getCacheDir(), "fotos");

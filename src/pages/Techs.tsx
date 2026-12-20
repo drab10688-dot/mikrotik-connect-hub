@@ -148,6 +148,7 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
       crm_org_id: tech?.crm_org_id ?? null, crm_org_name: tech?.crm_org_name || "",
       plan_map: (tech?.plan_map || []) as PlanRow[],
       antennas: (tech?.antennas || []).map((a: any) => ({ ...a, pass: "" })),
+      can_payments: !!tech?.can_payments, payment_orgs: (tech?.payment_orgs || []) as number[],
     });
     setUmDevice(tech?.um_device_id || "");
   }, [open, tech]);
@@ -331,6 +332,33 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
               </SelectContent>
             </Select>
           </div>
+          <div className="space-y-2 rounded-md border border-dashed p-2">
+            <div className="flex items-center gap-2">
+              <Switch checked={!!f.can_payments} onCheckedChange={(v) => setF({ ...f, can_payments: v })} />
+              <span className="text-sm font-medium">Puede registrar pagos desde la app</span>
+            </div>
+            {f.can_payments && (
+              <div className="space-y-1">
+                <p className="text-xs text-muted-foreground">
+                  Los pagos entran directo al CRM y se aplican a las facturas. Solo puede buscar clientes de estas organizaciones
+                  (si no marcas ninguna, la del técnico):
+                </p>
+                <div className="flex flex-wrap gap-3">
+                  {(opt?.organizations || []).map((o: any) => {
+                    const on = (f.payment_orgs || []).includes(o.id);
+                    return (
+                      <label key={o.id} className="flex items-center gap-1.5 text-sm">
+                        <input type="checkbox" checked={on} onChange={() => setF({
+                          ...f, payment_orgs: on ? f.payment_orgs.filter((x: number) => x !== o.id) : [...(f.payment_orgs || []), o.id],
+                        })} />
+                        {o.name}
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
           <div className="space-y-1.5">
             <Label>Planes que puede vender y su perfil en el User Manager</Label>
             {!plans.length && <p className="text-xs text-muted-foreground">Sin planes: revisa la conexión con UISP.</p>}
@@ -399,6 +427,36 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   error: { label: "Incompleto", cls: "bg-amber-500/15 text-amber-700 dark:text-amber-400" },
   creating: { label: "Creando", cls: "bg-muted text-muted-foreground" },
 };
+
+function PaymentsCard() {
+  const { data: pays = [], isLoading } = useQuery({ queryKey: ["tech-pays"], queryFn: () => techsApi.payments(), refetchInterval: 60_000 });
+  const money = (n: any) => "$" + Math.round(Number(n || 0)).toLocaleString("es-CO");
+  if (!isLoading && !pays.length) return null;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-lg"><ClipboardList className="h-5 w-5 text-primary" /> Pagos recibidos por los técnicos</CardTitle>
+        <CardDescription>Cada pago ya está en el CRM, aplicado a las facturas del cliente.</CardDescription>
+      </CardHeader>
+      <CardContent className="space-y-1.5">
+        {isLoading && <p className="text-sm text-muted-foreground">Cargando…</p>}
+        {pays.map((p: any) => (
+          <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-2 text-sm">
+            <div>
+              <span className="font-medium">{p.client_name}</span>
+              {p.client_ident && <span className="text-muted-foreground"> · ID {p.client_ident}</span>}
+              <div className="text-xs text-muted-foreground">
+                {new Date(p.created_at).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })} · {p.tech_name} · {p.method_name}
+                {p.outstanding_after != null ? ` · queda debiendo ${money(p.outstanding_after)}` : ""} · {p.ref}
+              </div>
+            </div>
+            <span className="font-semibold">{money(p.amount)}</span>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
 
 function RegistrationsCard() {
   const qc = useQueryClient();
@@ -540,6 +598,8 @@ export default function Techs() {
         </Card>
 
         <RegistrationsCard />
+
+        <PaymentsCard />
       </div>
       <TechDialog open={open} tech={editing} onClose={() => setOpen(false)} />
     </div>

@@ -137,7 +137,16 @@ async function stepCrmClient(r: any, c: UispConn) {
     const attr = await idAttribute(c);
     if (attr) body.attributes = [{ customAttributeId: attr, value: s(cl.cedula, 40) }];
   }
-  const out = await crm(c, 'POST', '/clients', body);
+  if (cl.cedula) body.userIdent = s(cl.cedula, 40);
+  let out: any;
+  try {
+    out = await crm(c, 'POST', '/clients', body);
+  } catch (e: any) {
+    // Otro cliente ya tiene ese ID: se crea igual sin él (la cédula queda en sus otros campos)
+    if (!body.userIdent || !/userIdent|ident/i.test(String(e?.message))) throw e;
+    delete body.userIdent;
+    out = await crm(c, 'POST', '/clients', body);
+  }
   const id = Number(out?.id);
   if (!id) throw new Error('El CRM no devolvió el número del cliente');
   await pool.query(`UPDATE tech_registrations SET crm_client_id = $2 WHERE id = $1`, [r.id, id]);
