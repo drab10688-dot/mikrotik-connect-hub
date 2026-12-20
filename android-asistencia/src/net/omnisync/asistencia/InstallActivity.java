@@ -509,7 +509,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     private void welcome() {
         screen(2, (kit.optString("client", "").isEmpty() ? "¡Hola!" : "¡Hola, " + kit.optString("client") + "!"));
         para(ispName() + " te va a guiar para instalar tu antena " + (ubnt() ? "Ubiquiti" : "MikroTik")
-                + (kit.optString("model", "").isEmpty() ? "" : " " + kit.optString("model")) + ". Toma unos 15 minutos.");
+                + (kit.isNull("model") || kit.optString("model", "").isEmpty() ? "" : " " + kit.optString("model")) + ". Toma unos 15 minutos.");
         TextView warn = para("⚠️ Por tu seguridad: no subas a techos inclinados, mojados o sin apoyo, ni cerca de cables eléctricos. "
                 + "Si el lugar es peligroso, pide una visita técnica.");
         warn.setTextColor(Color.parseColor("#8a5300"));

@@ -893,6 +893,8 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
     `CREATE INDEX IF NOT EXISTS install_sectors_t ON install_sectors (tenant_id)`,
+    // Técnicos que usan el sector (vacío = todos): el cliente de un kit solo ve los sectores de su técnico
+    `ALTER TABLE install_sectors ADD COLUMN IF NOT EXISTS tech_ids UUID[] NOT NULL DEFAULT '{}'`,
     // Kits entregados al cliente: el QR lleva solo el código
     `CREATE TABLE IF NOT EXISTS install_kits (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

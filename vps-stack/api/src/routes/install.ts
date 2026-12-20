@@ -40,6 +40,7 @@ const str = (v: any, max = 200) => (v === undefined || v === null || v === '' ? 
 const num = (v: any) => (v === undefined || v === null || v === '' || Number.isNaN(Number(v)) ? null : Number(v));
 
 import { seal, unseal } from '../lib/kit-seal';
+import { unsealSecret } from '../lib/uisp';
 import { createClientKit, finishClientKit, cleanKitClient } from '../lib/tech-register';
 
 /** Clave nueva del formulario: vacío = no cambiar (undefined), "-" = borrar (null). */
@@ -107,7 +108,7 @@ installRouter.put('/settings', async (req: AuthRequest, res: Response) => {
 installRouter.get('/sectors', async (req: AuthRequest, res: Response) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, ssid, kind, (wifi_key IS NOT NULL) AS own_key, tower, latitude, longitude, azimuth, enabled
+      `SELECT id, name, ssid, kind, (wifi_key IS NOT NULL) AS own_key, tower, latitude, longitude, azimuth, enabled, tech_ids
          FROM install_sectors WHERE ($1 OR tenant_id IS NOT DISTINCT FROM $2) ORDER BY tower NULLS LAST, name`,
       [scopeAll(req), tenantOf(req)]);
     res.json({ data: rows });
@@ -122,13 +123,25 @@ function sectorValues(b: any) {
   return [name, ssid, kind, str(b.tower, 80), num(b.latitude), num(b.longitude), num(b.azimuth), b.enabled !== false];
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const techIds = (b: any): string[] => (Array.isArray(b?.tech_ids) ? b.tech_ids : []).map(String).filter((x: string) => UUID_RE.test(x)).slice(0, 50);
+
+/** Sector y kit siempre con técnico: valida que los técnicos sean de este ISP. */
+async function checkTechs(req: AuthRequest, ids: string[], what: string): Promise<string[]> {
+  if (!ids.length) throw new Error(`Escoge el técnico ${what}`);
+  const { rows } = await pool.query(`SELECT id FROM tech_installers WHERE id = ANY($1::uuid[]) AND ($2::boolean OR tenant_id IS NOT DISTINCT FROM $3)`,
+    [ids, scopeAll(req), tenantOf(req)]);
+  if (rows.length !== ids.length) throw new Error('Técnico no válido');
+  return ids;
+}
+
 installRouter.post('/sectors', async (req: AuthRequest, res: Response) => {
   try {
     const v = sectorValues(req.body || {});
     const key = str(req.body?.wifi_key, 128);
     const { rows } = await pool.query(
-      `INSERT INTO install_sectors (tenant_id, name, ssid, kind, tower, latitude, longitude, azimuth, enabled, wifi_key)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id`, [tenantOf(req), ...v, key]);
+      `INSERT INTO install_sectors (tenant_id, name, ssid, kind, tower, latitude, longitude, azimuth, enabled, wifi_key, tech_ids)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [tenantOf(req), ...v, key, await checkTechs(req, techIds(req.body), 'que usa este sector')]);
     res.json({ data: rows[0] });
   } catch (e: any) { res.status(400).json({ error: e.message }); }
 });
@@ -140,9 +153,9 @@ installRouter.put('/sectors/:id', async (req: AuthRequest, res: Response) => {
     // wifi_key: vacío = no cambiar, "-" = usar la clave general de la marca
     const { rowCount } = await pool.query(
       `UPDATE install_sectors SET name=$3, ssid=$4, kind=$5, tower=$6, latitude=$7, longitude=$8, azimuth=$9, enabled=$10,
-         wifi_key = CASE WHEN $11::text IS NULL THEN wifi_key WHEN $11 = '-' THEN NULL ELSE $11 END
+         wifi_key = CASE WHEN $11::text IS NULL THEN wifi_key WHEN $11 = '-' THEN NULL ELSE $11 END, tech_ids = $13
        WHERE id=$1 AND ($2::boolean OR tenant_id IS NOT DISTINCT FROM $12)`,
-      [req.params.id, scopeAll(req), ...v, k === undefined || k === '' ? null : String(k).slice(0, 128), tenantOf(req)]);
+      [req.params.id, scopeAll(req), ...v, k === undefined || k === '' ? null : String(k).slice(0, 128), tenantOf(req), await checkTechs(req, techIds(req.body), 'que usa este sector')]);
     if (!rowCount) return res.status(404).json({ error: 'Sector no encontrado' });
     res.json({ data: { ok: true } });
   } catch (e: any) { res.status(400).json({ error: e.message }); }
@@ -162,8 +175,8 @@ installRouter.get('/kits', async (req: AuthRequest, res: Response) => {
     const { rows } = await pool.query(
       `SELECT k.id, k.code, k.brand, k.model, k.mac, k.antenna_ip, k.pppoe_user, (k.pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set,
               k.client_name, k.client_phone, k.notes, k.status, k.created_at, k.assigned_at, k.started_at, k.done_at, k.progress, k.result,
-              k.reg_id, r.ref AS reg_ref, r.status AS reg_status, r.last_error AS reg_error, r.plan_name AS reg_plan, r.tech_name AS reg_tech
-         FROM install_kits k LEFT JOIN tech_registrations r ON r.id = k.reg_id
+              k.reg_id, k.tech_id, t.name AS tech_name, r.ref AS reg_ref, r.status AS reg_status, r.last_error AS reg_error, r.plan_name AS reg_plan, r.tech_name AS reg_tech
+         FROM install_kits k LEFT JOIN tech_registrations r ON r.id = k.reg_id LEFT JOIN tech_installers t ON t.id = k.tech_id
         WHERE ($1 OR k.tenant_id IS NOT DISTINCT FROM $2) ORDER BY k.created_at DESC LIMIT 300`,
       [scopeAll(req), tenantOf(req)]);
     res.json({ data: rows });
@@ -182,14 +195,15 @@ function kitValues(b: any) {
 installRouter.post('/kits', async (req: AuthRequest, res: Response) => {
   try {
     const k = kitValues(req.body || {});
+    const [techId] = await checkTechs(req, techIds({ tech_ids: [req.body?.tech_id] }), 'del kit');
     const pass = passInput(req.body?.pppoe_pass) ?? null;
     for (let i = 0; i < 5; i++) {
       try {
         const { rows } = await pool.query(
-          `INSERT INTO install_kits (tenant_id, code, brand, model, mac, antenna_ip, pppoe_user, client_name, client_phone, notes, status, created_by, assigned_at, pppoe_pass_enc)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, CASE WHEN $11 = 'assigned' THEN now() END, $13) RETURNING id, code`,
+          `INSERT INTO install_kits (tenant_id, code, brand, model, mac, antenna_ip, pppoe_user, client_name, client_phone, notes, status, created_by, assigned_at, pppoe_pass_enc, tech_id)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, CASE WHEN $11 = 'assigned' THEN now() END, $13, $14) RETURNING id, code`,
           [tenantOf(req), newCode(), k.brand, k.model, k.mac, k.antenna_ip, k.pppoe_user, k.client_name, k.client_phone, k.notes,
-           k.pppoe_user ? 'assigned' : 'ready', req.userId || null, k.pppoe_user ? pass : null]);
+           k.pppoe_user ? 'assigned' : 'ready', req.userId || null, k.pppoe_user ? pass : null, techId]);
         return res.json({ data: rows[0] });
       } catch (e: any) {
         if (e.code !== '23505') throw e; // código repetido: se intenta otro
@@ -202,6 +216,7 @@ installRouter.post('/kits', async (req: AuthRequest, res: Response) => {
 installRouter.put('/kits/:id', async (req: AuthRequest, res: Response) => {
   try {
     const k = kitValues(req.body || {});
+    const [techId] = await checkTechs(req, techIds({ tech_ids: [req.body?.tech_id] }), 'del kit');
     // Clave PPPoE: vacío = no cambiar, "-" = borrar; sin usuario no se guarda clave
     const p = passInput(req.body?.pppoe_pass);
     const passMode = !k.pppoe_user || p === null ? 'clear' : p === undefined ? 'keep' : 'set';
@@ -209,10 +224,10 @@ installRouter.put('/kits/:id', async (req: AuthRequest, res: Response) => {
       `UPDATE install_kits SET brand=$3, model=$4, mac=$5, antenna_ip=$6, pppoe_user=$7, client_name=$8, client_phone=$9, notes=$10,
          status = CASE WHEN status IN ('ready','assigned') THEN (CASE WHEN $7::text IS NULL THEN 'ready' ELSE 'assigned' END) ELSE status END,
          assigned_at = CASE WHEN $7::text IS NOT NULL AND assigned_at IS NULL THEN now() ELSE assigned_at END,
-         pppoe_pass_enc = CASE $12::text WHEN 'keep' THEN pppoe_pass_enc WHEN 'set' THEN $13 ELSE NULL END
+         pppoe_pass_enc = CASE $12::text WHEN 'keep' THEN pppoe_pass_enc WHEN 'set' THEN $13 ELSE NULL END, tech_id = $14
        WHERE id=$1 AND ($2::boolean OR tenant_id IS NOT DISTINCT FROM $11)`,
       [req.params.id, scopeAll(req), k.brand, k.model, k.mac, k.antenna_ip, k.pppoe_user, k.client_name, k.client_phone, k.notes, tenantOf(req),
-       passMode, passMode === 'set' ? p : null]);
+       passMode, passMode === 'set' ? p : null, techId]);
     if (!rowCount) return res.status(404).json({ error: 'Kit no encontrado' });
     res.json({ data: { ok: true } });
   } catch (e: any) { res.status(400).json({ error: e.message }); }
@@ -393,23 +408,35 @@ installPublicRouter.get('/:code', async (req: Request, res: Response) => {
     if (!kit || kit.status === 'cancelled') return res.status(404).json({ error: 'Código no válido. Revisa la etiqueta de tu antena.' });
     const isp = await ispOf(kit.tenant_id);
     const s = await settingsRow(kit.tenant_id);
-    const base = { code: kit.code, status: kit.status, brand: kit.brand, model: kit.model, client: firstName(kit.client_name), isp, support_phone: s?.support_phone || null };
+    const base = { code: kit.code, status: kit.status, brand: kit.brand, model: kit.model || '', client: firstName(kit.client_name), isp, support_phone: s?.support_phone || null };
     if (kit.status === 'done') return res.json({ data: { ...base, done: true } });
     if (!OPEN_STATUSES.includes(kit.status)) {
       return res.status(409).json({ error: 'Este kit todavía no está activado. Comunícate con tu proveedor.', data: base });
     }
     const ubnt = kit.brand === 'ubiquiti';
-    const antenna = {
+    // Kit de un técnico: sus datos de acceso a la antena (Técnicos → Acceso a sus antenas); si no tiene, los de Ajustes
+    let own: any = null;
+    if (kit.tech_id) {
+      const { rows: tr } = await pool.query(`SELECT antennas FROM tech_installers WHERE id = $1`, [kit.tech_id]);
+      own = (Array.isArray(tr[0]?.antennas) ? tr[0].antennas : []).find((a: any) => a?.brand === kit.brand && a.pass_enc) || null;
+    }
+    const antenna = own ? {
+      ip: kit.antenna_ip || own.ip, user: own.user || '', pass: unsealSecret(own.pass_enc) || '',
+      api_port: own.api_port || s?.mk_api_port || 8728,
+    } : {
       ip: kit.antenna_ip || (ubnt ? s?.ubnt_ip : s?.mk_ip) || (ubnt ? '192.168.1.20' : '192.168.88.1'),
       user: (ubnt ? s?.ubnt_user : s?.mk_user) || '',
       pass: (ubnt ? s?.ubnt_pass : s?.mk_pass) || '',
       api_port: s?.mk_api_port || 8728,
     };
     const generalKey = (ubnt ? s?.ubnt_wifi_key : s?.mk_wifi_key) || '';
+    // Sectores sin técnico asignado los ven todos; los asignados, solo los kits de esos técnicos
     const { rows: sectors } = await pool.query(
       `SELECT name, ssid, wifi_key, tower, latitude, longitude, azimuth FROM install_sectors
-        WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled AND kind = $2 ORDER BY tower NULLS LAST, name`,
-      [kit.tenant_id, KIND_BY_BRAND[kit.brand]]);
+        WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled AND kind = $2
+          AND $3::uuid = ANY(tech_ids)
+        ORDER BY tower NULLS LAST, name`,
+      [kit.tenant_id, KIND_BY_BRAND[kit.brand], kit.tech_id || null]);
     // PPPoE para escribir en la antena: solo si el kit tiene clave (si no, la app solo espera)
     const pass = unseal(kit.pppoe_pass_enc);
     res.json({

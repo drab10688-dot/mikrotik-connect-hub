@@ -113,7 +113,8 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
     ].filter((x) => x.user);
     const { rows: sectors } = await pool.query(
       `SELECT name, ssid, kind, tower, latitude, longitude, wifi_key FROM install_sectors
-        WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled ORDER BY tower NULLS LAST, name`, [t.tenant_id]);
+        WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled AND $2::uuid = ANY(tech_ids)
+        ORDER BY tower NULLS LAST, name`, [t.tenant_id, t.id]);
     const { rows: isp } = await pool.query(`SELECT name FROM tenants WHERE id = $1`, [t.tenant_id]);
     const missing: string[] = [];
     if (!t.um_customer) missing.push('customer del User Manager');
@@ -457,9 +458,20 @@ techPublicRouter.post('/kits', techAuth, async (req: TechReq, res: Response) => 
 techPublicRouter.get('/kits', techAuth, async (req: TechReq, res: Response) => {
   try {
     const { rows } = await pool.query(
-      `SELECT k.code, k.status, k.client_name, k.created_at, k.done_at, r.ref, r.plan_name, r.status AS reg_status
-         FROM install_kits k JOIN tech_registrations r ON r.id = k.reg_id
-        WHERE k.tech_id = $1 ORDER BY k.created_at DESC LIMIT 30`, [req.tech.id]);
-    res.json({ data: { items: rows } });
+      `SELECT k.code, k.status, k.client_name, k.created_at, k.started_at, k.done_at, k.progress, k.result,
+              r.ref, r.plan_name, r.status AS reg_status, (r.last_error IS NOT NULL) AS reg_issue
+         FROM install_kits k LEFT JOIN tech_registrations r ON r.id = k.reg_id
+        WHERE k.tech_id = $1 AND k.status <> 'cancelled' ORDER BY k.created_at DESC LIMIT 40`, [req.tech.id]);
+    // Al técnico solo lo que necesita: estado, paso, señal, sector y fecha (sin PPPoE ni MAC)
+    const items = rows.map((k: any) => {
+      const info = (k.status === 'done' ? k.result : k.progress) || {};
+      return {
+        code: k.code, status: k.status, client: k.client_name || '', plan: k.plan_name || '', ref: k.ref || null,
+        step: k.status === 'installing' ? info.step || null : null, signal: info.signal ?? null, sector: info.sector || null,
+        located: info.lat != null && info.lng != null, created_at: k.created_at, done_at: k.done_at,
+        issue: !!k.reg_issue,
+      };
+    });
+    res.json({ data: { items } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

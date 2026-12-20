@@ -172,7 +172,7 @@ function ClientKitDialog({ open, onClose, ispName }: { open: boolean; onClose: (
 }
 
 // ─── Kits ──────────────────────────────────────────────────────────────
-const EMPTY_KIT = { brand: "ubiquiti", model: "", mac: "", antenna_ip: "", pppoe_user: "", pppoe_pass: "", client_name: "", client_phone: "", notes: "" };
+const EMPTY_KIT = { tech_id: "", brand: "ubiquiti", model: "", mac: "", antenna_ip: "", pppoe_user: "", pppoe_pass: "", client_name: "", client_phone: "", notes: "" };
 
 function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
   const qc = useQueryClient();
@@ -184,11 +184,20 @@ function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
     onError: (e: any) => toast.error(e?.message || "No se pudo guardar"),
   });
   const set = (k: string) => (e: any) => setF({ ...f, [k]: e?.target ? e.target.value : e });
+  const { data: techs = [] } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list(), enabled: !!kit });
   return (
     <Dialog open={!!kit} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-w-lg">
         <DialogHeader><DialogTitle>{kit?.id ? `Kit ${kit.code}` : "Nuevo kit"}</DialogTitle></DialogHeader>
         <div className="grid grid-cols-2 gap-3">
+          <div className="col-span-2 space-y-1">
+            <Label>Técnico o socio</Label>
+            <Select value={f.tech_id || ""} onValueChange={set("tech_id")}>
+              <SelectTrigger><SelectValue placeholder="Elegir (obligatorio)" /></SelectTrigger>
+              <SelectContent>{techs.map((t: any) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">El cliente solo verá los sectores de este técnico y la app entra a la antena con sus datos.</p>
+          </div>
           <div className="space-y-1">
             <Label>Marca de la antena</Label>
             <Select value={f.brand} onValueChange={set("brand")}>
@@ -216,7 +225,7 @@ function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
           <div className="space-y-1"><Label>Teléfono</Label><Input value={f.client_phone} onChange={set("client_phone")} /></div>
           <div className="col-span-2 space-y-1"><Label>Notas</Label><Input value={f.notes} onChange={set("notes")} /></div>
         </div>
-        <DialogFooter><Button onClick={() => save.mutate()} disabled={save.isPending}><Save className="mr-2 h-4 w-4" /> Guardar</Button></DialogFooter>
+        <DialogFooter><Button onClick={() => save.mutate()} disabled={save.isPending || !f.tech_id}><Save className="mr-2 h-4 w-4" /> Guardar</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -266,6 +275,7 @@ function KitsTab({ ispName }: { ispName: string }) {
                     <Badge className={st.cls}>{st.label}</Badge>
                     <span className="text-muted-foreground">{k.brand === "mikrotik" ? "MikroTik" : "Ubiquiti"} {k.model || ""}</span>
                     {k.pppoe_user && <span>· {k.client_name || ""} <span className="text-muted-foreground">({k.pppoe_user})</span></span>}
+                    {k.tech_name ? <span className="text-muted-foreground">· {k.tech_name}</span> : <Badge className="bg-red-600">Sin técnico</Badge>}
                     {k.pppoe_pass_set && k.status !== "done" && <Badge variant="outline">escribe PPPoE</Badge>}
                     {k.reg_id && (
                       <Badge variant="outline" title={k.reg_error || ""} className={k.reg_error ? "border-amber-500 text-amber-700" : k.reg_status === "online" ? "border-green-600 text-green-700" : ""}>
@@ -514,12 +524,13 @@ function RefsTab() {
 }
 
 // ─── Sectores ──────────────────────────────────────────────────────────
-const EMPTY_SECTOR = { name: "", ssid: "", kind: "airmax", tower: "", latitude: "", longitude: "", azimuth: "", wifi_key: "", enabled: true };
+const EMPTY_SECTOR = { name: "", ssid: "", kind: "airmax", tower: "", latitude: "", longitude: "", azimuth: "", wifi_key: "", enabled: true, tech_ids: [] as string[] };
 
 function SectorDialog({ sector, onClose }: { sector: any | null; onClose: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState<any>(EMPTY_SECTOR);
-  useEffect(() => { if (sector) setF({ ...EMPTY_SECTOR, ...Object.fromEntries(Object.entries(sector).map(([k, v]) => [k, v ?? ""])), wifi_key: "" }); }, [sector]);
+  useEffect(() => { if (sector) setF({ ...EMPTY_SECTOR, ...Object.fromEntries(Object.entries(sector).map(([k, v]) => [k, v ?? ""])), wifi_key: "", tech_ids: sector.tech_ids || [] }); }, [sector]);
+  const { data: techs = [] } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list(), enabled: !!sector });
   const save = useMutation({
     mutationFn: () => (sector?.id ? installApi.updateSector(sector.id, f) : installApi.createSector(f)),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["install-sectors"] }); toast.success("Sector guardado"); onClose(); },
@@ -548,10 +559,25 @@ function SectorDialog({ sector, onClose }: { sector: any | null; onClose: () => 
             <Label>Clave WiFi propia</Label>
             <Input type="password" value={f.wifi_key} onChange={set("wifi_key")} placeholder={sector?.own_key ? "•••• (vacío = no cambiar)" : "Vacío = la general"} autoComplete="new-password" />
           </div>
+          <div className="col-span-2 space-y-1">
+            <Label>Técnicos que usan este sector</Label>
+            <div className="flex flex-wrap gap-3">
+              {techs.map((t: any) => {
+                const on = (f.tech_ids || []).includes(t.id);
+                return (
+                  <label key={t.id} className="flex items-center gap-1.5 text-sm">
+                    <input type="checkbox" checked={on} onChange={() => setF({ ...f, tech_ids: on ? f.tech_ids.filter((x: string) => x !== t.id) : [...(f.tech_ids || []), t.id] })} />
+                    {t.name}
+                  </label>
+                );
+              })}
+            </div>
+            <p className="text-xs text-muted-foreground">Obligatorio: solo lo ven los kits y la app de los técnicos marcados.</p>
+          </div>
           <div className="col-span-2 flex items-center gap-2"><Switch checked={!!f.enabled} onCheckedChange={set("enabled")} /> Disponible para autoinstalación</div>
           <p className="col-span-2 text-xs text-muted-foreground">Tip: en Google Maps, clic derecho sobre la torre y copia las coordenadas.</p>
         </div>
-        <DialogFooter><Button onClick={() => save.mutate()} disabled={save.isPending}><Save className="mr-2 h-4 w-4" /> Guardar</Button></DialogFooter>
+        <DialogFooter><Button onClick={() => save.mutate()} disabled={save.isPending || !(f.tech_ids || []).length}><Save className="mr-2 h-4 w-4" /> Guardar</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -577,6 +603,9 @@ function SectorsTab() {
                   <b>{s.name}</b><span className="font-mono text-muted-foreground">{s.ssid}</span>
                   <Badge variant="secondary">{s.kind === "mikrotik" ? "MikroTik" : "airMAX"}</Badge>
                   {s.tower && <span className="text-muted-foreground">· {s.tower}</span>}
+                  {(s.tech_ids || []).length > 0
+                    ? <Badge variant="outline">{(s.tech_ids || []).length} técnico{(s.tech_ids || []).length > 1 ? "s" : ""}</Badge>
+                    : <Badge className="bg-red-600">Sin técnico: nadie lo ve</Badge>}
                   {s.latitude == null && <Badge variant="outline" className="border-amber-500 text-amber-600">sin ubicación</Badge>}
                   {s.own_key && <Badge variant="outline">clave propia</Badge>}
                   {!s.enabled && <Badge variant="outline">apagado</Badge>}
@@ -618,7 +647,7 @@ function SettingsTab() {
         <CardTitle className="text-base">Ajustes de los kits</CardTitle>
         <CardDescription>
           Cómo entra la app a la antena del kit (por la red de la casa) y la clave WiFi general de tus sectores.
-          Usa en las antenas de los kits un usuario propio para la app, no el de administración.
+          Usa en las antenas de los kits un usuario propio para la app, no el de administración. Los kits de un técnico usan los datos de su ficha (Acceso a sus antenas) si los tiene; estos son los de respaldo.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-5">

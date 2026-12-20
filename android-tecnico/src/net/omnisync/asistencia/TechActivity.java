@@ -321,6 +321,7 @@ public class TechActivity extends Activity implements LocationListener {
         }
         button("Registrar cliente nuevo", true, v -> { resetDraft(); pickOrg(false); });
         if (me.optBoolean("can_kits")) button("📦 Crear kit para un cliente", false, v -> { resetDraft(); pickOrg(true); });
+        button("📋 Mis kits", false, v -> myKits());
         if (me.optBoolean("can_payments")) {
             button("💵 Registrar pago", true, v -> payFind(null));
             button("📊 Mis pagos", false, v -> myPayments(null));
@@ -562,6 +563,58 @@ public class TechActivity extends Activity implements LocationListener {
         });
         button("Compartir de otra forma", false, v -> share(text, null, false));
         button("Volver al inicio", false, v -> home());
+    }
+
+    // ── Mis kits: cómo va cada uno ──
+    private void myKits() {
+        screen(0, "Mis kits");
+        final TextView msg = para("Cargando…");
+        final LinearLayout items = new LinearLayout(this);
+        items.setOrientation(LinearLayout.VERTICAL);
+        box.addView(items);
+        button("Actualizar", false, v -> myKits());
+        button("Volver al inicio", false, v -> home());
+        bg(() -> {
+            try {
+                final JSONArray arr = Net.tech("GET", "/kits", null, token, 20000).optJSONArray("items");
+                ui.post(() -> {
+                    if (arr == null || arr.length() == 0) { msg.setText("Todavía no tienes kits asignados."); return; }
+                    msg.setText("Los últimos " + arr.length() + " kits a tu nombre:");
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject k = arr.optJSONObject(i);
+                        String st = k.optString("status");
+                        String label = "done".equals(st) ? "✅ Instalado"
+                                : "installing".equals(st) ? "🔧 Instalando" + (k.isNull("step") ? "" : " (" + stepName(k.optString("step")) + ")")
+                                : "assigned".equals(st) ? "📦 Entregado, sin instalar" : "🕓 Sin activar";
+                        StringBuilder sb = new StringBuilder();
+                        sb.append(k.optString("client", "Sin cliente")).append("  ·  ").append(k.optString("code")).append("\n").append(label);
+                        if (!k.isNull("sector")) sb.append("\nSector ").append(k.optString("sector"));
+                        if (!k.isNull("signal")) sb.append("  ·  Señal ").append(k.optInt("signal")).append(" dBm");
+                        if ("done".equals(st)) sb.append(k.optBoolean("located") ? "  ·  📍 con ubicación" : "  ·  ⚠️ sin ubicación");
+                        if (!k.optString("plan").isEmpty()) sb.append("\n").append(k.optString("plan"));
+                        String when = "done".equals(st) ? k.optString("done_at") : k.optString("created_at");
+                        if (when.length() >= 16) sb.append("  ·  ").append(when.replace('T', ' ').substring(0, 16));
+                        if (k.optBoolean("issue")) sb.append("\n⚠️ El administrador debe revisar el registro");
+                        TextView t = new TextView(this);
+                        t.setText(sb.toString());
+                        t.setTextSize(14); t.setTextColor(Color.DKGRAY); t.setPadding(0, dp(8), 0, dp(8));
+                        items.addView(t);
+                    }
+                });
+            } catch (Exception e) {
+                final String m = e.getMessage();
+                ui.post(() -> error(msg, m != null ? m : "No se pudieron cargar tus kits"));
+            }
+        });
+    }
+
+    private static String stepName(String s) {
+        switch (s) {
+            case "bienvenida": return "montando la antena";
+            case "configurando": return "configurando";
+            case "comprobando": return "comprobando internet";
+            default: return s.replace('-', ' ');
+        }
     }
 
     private TextView gpsLabel;
