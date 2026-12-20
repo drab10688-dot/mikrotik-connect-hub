@@ -91,6 +91,23 @@ final class Net {
                 bearer != null ? "Bearer " + bearer : null, timeoutMs);
     }
 
+    /** Descarga un archivo (PDF) de la API del técnico. */
+    static byte[] techBytes(String path, String bearer, int timeoutMs) throws Exception {
+        HttpURLConnection c = (HttpURLConnection) new URL(SERVER + "/api/public/tech" + path).openConnection();
+        c.setConnectTimeout(15000);
+        c.setReadTimeout(timeoutMs);
+        c.setRequestProperty("Authorization", "Bearer " + bearer);
+        int code = c.getResponseCode();
+        byte[] data = readAll(code >= 400 ? c.getErrorStream() : c.getInputStream());
+        c.disconnect();
+        if (code >= 400) {
+            String m = "Error " + code;
+            try { m = new JSONObject(new String(data, StandardCharsets.UTF_8)).optString("error", m); } catch (Exception ignored) { }
+            throw new ApiError(code, m, new JSONObject());
+        }
+        return data;
+    }
+
     private static JSONObject send(String method, String fullUrl, JSONObject body, String header, String value, int timeoutMs) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(fullUrl).openConnection();
         c.setRequestMethod(method);

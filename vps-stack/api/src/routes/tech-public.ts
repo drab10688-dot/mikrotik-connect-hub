@@ -335,7 +335,8 @@ techPublicRouter.post('/payments', techAuth, async (req: TechReq, res: Response)
       const created = await crm(c, 'POST', '/payments', {
         clientId, methodId, amount, applyToInvoicesAutomatically: true,
         createdDate: new Date().toISOString().replace(/\.\d{3}Z$/, '+0000'),
-        note: `Recibido por ${t.name} con Omnisync (${ref})${note ? ` · ${note}` : ''}`,
+        providerName: String(t.name).slice(0, 80),   // sale en "Creado por" del CRM para filtrar por técnico
+        ...(note ? { note } : {}),
       });
       const after = await crm(c, 'GET', `/clients/${clientId}`).catch(() => null);
       const { rows } = await pool.query(
@@ -345,17 +346,35 @@ techPublicRouter.post('/payments', techAuth, async (req: TechReq, res: Response)
         [t.tenant_id, t.id, t.name, ref, clientId, clientName(cl), cl.userIdent || null, amount, methodId, method.name, note || null,
           Number(created?.id) || null, after ? Number(after.accountOutstanding || 0) : null]);
       p = rows[0];
+      p.credit = after ? Math.max(0, Number(after.accountCredit || 0)) : null;
       const money = (n: number) => '$' + Math.round(n).toLocaleString('es-CO');
       notifyIsp(t.tenant_id, `💵 Pago recibido por ${t.name}: ${p.client_name}${p.client_ident ? ` (ID ${p.client_ident})` : ''} · ${money(amount)} en ${method.name}` +
-        `${p.outstanding_after != null ? ` · queda debiendo ${money(Number(p.outstanding_after))}` : ''} · ${p.ref}`).catch(() => undefined);
+        `${p.credit > 0 ? ` · saldo a favor ${money(p.credit)}` : p.outstanding_after != null ? ` · queda debiendo ${money(Number(p.outstanding_after))}` : ''} · ${p.ref}`).catch(() => undefined);
     }
     const { rows: isp } = await pool.query(`SELECT name FROM tenants WHERE id = $1`, [t.tenant_id]);
     res.json({
       data: {
         ref: p.ref, client: p.client_name, ident: p.client_ident, amount: Number(p.amount), method: p.method_name,
         payment_id: p.crm_payment_id, outstanding: p.outstanding_after != null ? Number(p.outstanding_after) : null,
+        credit: p.credit ?? null,
         at: p.created_at, tech: t.name, isp: isp[0]?.name || '',
       },
     });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+/** Soporte de pago: el PDF que genera el propio CRM (solo pagos de este técnico). */
+techPublicRouter.get('/payments/:ref/pdf', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    const { rows } = await pool.query(`SELECT crm_payment_id FROM tech_payments WHERE ref = $1 AND tech_id = $2`, [str(req.params.ref, 20), req.tech.id]);
+    if (!rows[0]?.crm_payment_id) return res.status(404).json({ error: 'No encontré ese pago' });
+    const c = await getUispConn(req.tech.tenant_id);
+    if (!c?.crmKey) return res.status(400).json({ error: 'Falta la conexión con UISP' });
+    const r = await fetch(`${c.baseUrl}/crm/api/v1.0/payments/${Number(rows[0].crm_payment_id)}/pdf`,
+      { headers: { 'X-Auth-App-Key': c.crmKey }, signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) return res.status(r.status === 404 ? 404 : 502).json({ error: r.status === 404 ? 'El pago ya no está en el CRM' : 'El CRM no entregó el soporte' });
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `inline; filename="soporte-${str(req.params.ref, 20)}.pdf"`);
+    res.send(Buffer.from(await r.arrayBuffer()));
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

@@ -6,8 +6,6 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Canvas;
-import android.graphics.Paint;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
@@ -346,6 +344,34 @@ public class TechActivity extends Activity implements LocationListener {
             }
         });
         button("Cerrar sesión", false, v -> logout());
+        refreshMe();
+    }
+
+    /** Vuelve a leer los permisos del técnico; si cambió algo (p. ej. le quitaron pagos), redibuja el inicio. */
+    private long lastRefresh = 0;
+    private void refreshMe() {
+        if (System.currentTimeMillis() - lastRefresh < 15000) return;
+        lastRefresh = System.currentTimeMillis();
+        bg(() -> {
+            try {
+                final JSONObject r = Net.tech("GET", "/me", null, token, 20000);
+                prefs.edit().putString("me", r.toString()).apply();
+                final boolean changed = r.optBoolean("can_payments") != me.optBoolean("can_payments")
+                        || !r.optString("name").equals(me.optString("name"));
+                ui.post(() -> { me = r; if (changed && box.getChildCount() > 0) home(); });
+            } catch (Net.ApiError e) {
+                if (e.code == 401) { final String m = e.getMessage(); ui.post(() -> { prefs.edit().remove("token").apply(); login(m); }); }
+            } catch (Exception ignored) { }
+        });
+    }
+
+    /** Si el servidor dice que ya no tiene permiso de pagos, vuelve al inicio sin el botón. */
+    private boolean payDenied(Exception e) {
+        if (!(e instanceof Net.ApiError) || ((Net.ApiError) e).code != 403) return false;
+        try { me.put("can_payments", false); } catch (Exception ignored) { }
+        final String m = e.getMessage();
+        ui.post(() -> { home(); Toasts.show(this, m); });
+        return true;
     }
 
     private void resetDraft() {
@@ -945,7 +971,7 @@ public class TechActivity extends Activity implements LocationListener {
         Intent i = new Intent(Intent.ACTION_SEND);
         i.putExtra(Intent.EXTRA_TEXT, text);
         if (image != null) {
-            i.setType("image/jpeg");
+            i.setType(String.valueOf(image.getLastPathSegment()).endsWith(".pdf") ? "application/pdf" : "image/jpeg");
             i.putExtra(Intent.EXTRA_STREAM, image);
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } else i.setType("text/plain");
@@ -995,6 +1021,7 @@ public class TechActivity extends Activity implements LocationListener {
                         if (arr.length() == 1) payForm(arr.optJSONObject(0), null);
                     });
                 } catch (Exception e) {
+                    if (payDenied(e)) return;
                     final String m = msgOf(e);
                     ui.post(() -> { go.setEnabled(true); error(msg, m); });
                 }
@@ -1009,6 +1036,7 @@ public class TechActivity extends Activity implements LocationListener {
         double owe = c.optDouble("outstanding", 0);
         TextView d = text(owe > 0 ? "Debe " + money(owe) : "Está al día", 20, true, owe > 0 ? RED : GREEN);
         d.setGravity(Gravity.CENTER);
+        if (owe <= 0) { TextView a = para("No tiene saldo pendiente: si paga, queda como pago adelantado para sus próximas facturas."); a.setGravity(Gravity.CENTER); }
         final EditText amount = field("Valor recibido", InputType.TYPE_CLASS_NUMBER, owe > 0 ? String.valueOf(Math.round(owe)) : null);
         text("Medio de pago", 15, true, DARK);
         final RadioGroup rg = new RadioGroup(this);
@@ -1032,10 +1060,13 @@ public class TechActivity extends Activity implements LocationListener {
             if (val < 100) { error(msg, "Escribe el valor recibido"); return; }
             if (sel == null) { error(msg, "Escoge el medio de pago"); return; }
             final double fv = val; final String mid = String.valueOf(sel.getTag()); final String mname = sel.getText().toString();
+            final String extra = owe <= 0
+                    ? "\n\nNo tiene saldo pendiente. ¿Quiere hacer el pago adelantado? Queda a favor para sus próximas facturas."
+                    : fv > owe + 0.5 ? "\n\nPaga " + money(fv - owe) + " más de lo que debe: esa parte queda como pago adelantado." : "";
             new android.app.AlertDialog.Builder(this)
-                    .setTitle("¿Registrar el pago?")
-                    .setMessage(money(fv) + " en " + mname + "\n" + c.optString("name") + "\n\nEntra de una vez al sistema.")
-                    .setPositiveButton("Sí, registrar", (dlg, w) -> {
+                    .setTitle(owe <= 0 ? "¿Pago adelantado?" : "¿Registrar el pago?")
+                    .setMessage(money(fv) + " en " + mname + "\n" + c.optString("name") + extra + "\n\nEntra de una vez al sistema.")
+                    .setPositiveButton(owe <= 0 ? "Sí, pago adelantado" : "Sí, registrar", (dlg, w) -> {
                         go.setEnabled(false); msg.setTextColor(Color.DKGRAY); msg.setText("Registrando…");
                         bg(() -> {
                             try {
@@ -1044,6 +1075,7 @@ public class TechActivity extends Activity implements LocationListener {
                                 final JSONObject r = Net.tech("POST", "/payments", b, token, 60000);
                                 ui.post(() -> payDone(r));
                             } catch (Exception e) {
+                                if (payDenied(e)) return;
                                 final String m = msgOf(e);
                                 ui.post(() -> { go.setEnabled(true); error(msg, m); });
                             }
@@ -1061,55 +1093,30 @@ public class TechActivity extends Activity implements LocationListener {
         if (!r.isNull("ident")) sb.append("🆔 ID de cliente: ").append(r.optString("ident")).append("\n");
         sb.append("💵 Valor: ").append(money(r.optDouble("amount"))).append("\n");
         sb.append("💳 Medio: ").append(r.optString("method")).append("\n");
-        if (!r.isNull("outstanding")) sb.append(r.optDouble("outstanding") > 0 ? "📌 Saldo pendiente: " + money(r.optDouble("outstanding")) : "✅ Queda al día").append("\n");
+        if (!r.isNull("credit") && r.optDouble("credit") > 0) sb.append("⭐ Saldo a favor: ").append(money(r.optDouble("credit"))).append("\n");
+        else if (!r.isNull("outstanding")) sb.append(r.optDouble("outstanding") > 0 ? "📌 Saldo pendiente: " + money(r.optDouble("outstanding")) : "✅ Queda al día").append("\n");
         sb.append("📅 ").append(new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(new java.util.Date())).append("\n");
         sb.append("👷 Recibió: ").append(r.optString("tech")).append("\n");
         sb.append("🔖 ").append(r.optString("ref"));
         return sb.toString();
     }
 
-    /** Imagen del soporte (para que el cliente la guarde como comprobante). */
-    private Uri payImage(JSONObject r) {
-        try {
-            int w = 720, h = 980;
-            Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-            Canvas cv = new Canvas(bm);
-            cv.drawColor(Color.WHITE);
-            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            int y = 40;
-            if (techLogo != null) {
-                float sc = Math.min(400f / techLogo.getWidth(), 130f / techLogo.getHeight());
-                int lw = (int) (techLogo.getWidth() * sc), lh = (int) (techLogo.getHeight() * sc);
-                cv.drawBitmap(Bitmap.createScaledBitmap(techLogo, lw, lh, true), (w - lw) / 2f, y, p);
-                y += lh + 30;
+    /** Baja el soporte que genera el CRM y lo comparte. */
+    private void sharePayPdf(final JSONObject r, final boolean whatsapp, final TextView msg) {
+        msg.setTextColor(Color.DKGRAY); msg.setText("Descargando el soporte del sistema…");
+        bg(() -> {
+            try {
+                byte[] pdf = Net.techBytes("/payments/" + Uri.encode(r.optString("ref")) + "/pdf", token, 40000);
+                String name = "soporte_" + r.optString("ref").toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9]", "") + ".pdf";
+                java.io.File f = TechFiles.file(this, name);
+                try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { o.write(pdf); }
+                final Uri u = TechFiles.uri(this, name);
+                ui.post(() -> { msg.setText(""); share(payText(r), u, whatsapp); });
+            } catch (Exception e) {
+                final String m = msgOf(e);
+                ui.post(() -> { error(msg, m + ". Se envía solo el texto."); share(payText(r), null, whatsapp); });
             }
-            p.setTextAlign(Paint.Align.CENTER); p.setColor(DARK); p.setTextSize(40); p.setTypeface(Typeface.DEFAULT_BOLD);
-            cv.drawText("Soporte de pago", w / 2f, y + 40, p); y += 70;
-            p.setTypeface(Typeface.DEFAULT); p.setTextSize(28); p.setColor(Color.GRAY);
-            cv.drawText(r.optString("isp"), w / 2f, y, p); y += 50;
-            p.setColor(GREEN); p.setTextSize(64); p.setTypeface(Typeface.DEFAULT_BOLD);
-            cv.drawText(money(r.optDouble("amount")), w / 2f, y + 50, p); y += 110;
-            p.setTextAlign(Paint.Align.LEFT); p.setTypeface(Typeface.DEFAULT);
-            String[][] rows = {
-                    {"Cliente", r.optString("client")},
-                    {"ID de cliente", r.isNull("ident") ? "—" : r.optString("ident")},
-                    {"Medio", r.optString("method")},
-                    {"Saldo", r.isNull("outstanding") ? "—" : r.optDouble("outstanding") > 0 ? money(r.optDouble("outstanding")) : "Al día"},
-                    {"Fecha", new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(new java.util.Date())},
-                    {"Recibió", r.optString("tech")},
-                    {"Código", r.optString("ref")},
-            };
-            for (String[] row : rows) {
-                p.setColor(Color.GRAY); p.setTextSize(26); cv.drawText(row[0], 60, y, p);
-                p.setColor(DARK); p.setTextSize(30);
-                String v = row[1].length() > 30 ? row[1].substring(0, 30) + "…" : row[1];
-                cv.drawText(v, 280, y, p);
-                y += 62;
-            }
-            java.io.File f = TechFiles.file(this, "soporte_pago.jpg");
-            try (java.io.FileOutputStream o = new java.io.FileOutputStream(f)) { bm.compress(Bitmap.CompressFormat.JPEG, 90, o); }
-            return TechFiles.uri(this, "soporte_pago.jpg");
-        } catch (Exception e) { return null; }
+        });
     }
 
     private void payDone(final JSONObject r) {
@@ -1118,10 +1125,12 @@ public class TechActivity extends Activity implements LocationListener {
         TextView v = text(money(r.optDouble("amount")) + " · " + r.optString("method"), 20, true, GREEN);
         v.setGravity(Gravity.CENTER);
         para(r.optString("client") + (r.isNull("ident") ? "" : "  ·  ID " + r.optString("ident")));
-        if (!r.isNull("outstanding")) para(r.optDouble("outstanding") > 0 ? "Saldo pendiente: " + money(r.optDouble("outstanding")) : "Queda al día");
+        if (!r.isNull("credit") && r.optDouble("credit") > 0) para("Saldo a favor (adelantado): " + money(r.optDouble("credit")));
+        else if (!r.isNull("outstanding")) para(r.optDouble("outstanding") > 0 ? "Saldo pendiente: " + money(r.optDouble("outstanding")) : "Queda al día");
         para("Código: " + r.optString("ref"));
-        button("Enviar soporte por WhatsApp", true, x -> share(payText(r), payImage(r), true));
-        button("Compartir por Telegram u otra", false, x -> share(payText(r), payImage(r), false));
+        final TextView msg = para("");
+        button("Enviar soporte por WhatsApp", true, x -> sharePayPdf(r, true, msg));
+        button("Compartir por Telegram u otra", false, x -> sharePayPdf(r, false, msg));
         button("Registrar otro pago", false, x -> payFind(null));
         button("Ir al inicio", false, x -> home());
     }
