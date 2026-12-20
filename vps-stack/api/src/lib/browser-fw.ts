@@ -37,7 +37,7 @@ const safeIp = (v: string) => (/^\d{1,3}(\.\d{1,3}){3}$/.test(v) ? v : '');
 
 /**
  * Prioridad de las reglas "desde este escritorio hacia la red X, usa la tabla
- * del túnel de SU ISP". Va después de las IP puntuales (20000+ifindex,
+ * del túnel de SU ISP". Va después de las IP puntuales (pref 20000,
  * l2tp.ts) y antes de la tabla main (32766), donde la ruta global de una red
  * repetida puede apuntar al túnel de otro ISP.
  */

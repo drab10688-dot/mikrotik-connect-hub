@@ -392,9 +392,8 @@ export default function Network() {
           </Card>
         )}
 
-        <Tabs defaultValue={canSessions ? "pppoe" : "cpes"}>
+        <Tabs defaultValue={canRed ? "cpes" : "alertas"}>
           <TabsList>
-            {canSessions && <TabsTrigger value="pppoe"><Users className="w-4 h-4 mr-2" />PPPoE</TabsTrigger>}
             {canSessions && <TabsTrigger value="alertas">
               <AlertTriangle className="w-4 h-4 mr-2" />Alertas LAN
               {alertList.length > 0 && (
@@ -480,142 +479,6 @@ export default function Network() {
 
 
           {/* ─── PPPoE ─── */}
-          <TabsContent value="pppoe" className="mt-4">
-            <Card>
-              <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                <div>
-                  <CardTitle className="text-lg">Usuarios PPPoE</CardTitle>
-                  <CardDescription>
-                    {pppoe
-                      ? `${pppoe.active_count} en línea de ${pppoe.total}` +
-                        (pppoe.radius_sessions
-                          ? ` · ${pppoe.radius_sessions} sesiones sin secreto local (RADIUS)`
-                          : "")
-                      : "Consultando el router por VPN…"}
-                  </CardDescription>
-                </div>
-              </CardHeader>
-              <CardContent>
-                <SearchBox
-                  controls={pppoeSearch}
-                  placeholder="Buscar por usuario, IP, perfil o comentario…"
-                  className="mb-3"
-                />
-
-                {pppoeError ? (
-                  <p className="text-sm text-destructive">{(pppoeError as any).message}</p>
-                ) : loadingPppoe ? (
-                  <p className="text-sm text-muted-foreground flex items-center gap-2">
-                    <Loader2 className="w-4 h-4 animate-spin" /> Cargando…
-                  </p>
-                ) : (
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="text-left text-muted-foreground">
-                        <tr className="border-b">
-                          <th className="py-2 pr-4">Usuario</th>
-                          <th className="py-2 pr-4">Comentario</th>
-                          <th className="py-2 pr-4">Estado</th>
-                          <th className="py-2 pr-4">
-                            <button
-                              type="button"
-                              onClick={() => setIpSort(ipSort === "asc" ? "desc" : ipSort === "desc" ? null : "asc")}
-                              className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
-                              title="Ordenar por IP (clic para cambiar)"
-                            >
-                              IP
-                              {ipSort === "asc" ? (
-                                <ArrowUp className="w-3.5 h-3.5" />
-                              ) : ipSort === "desc" ? (
-                                <ArrowDown className="w-3.5 h-3.5" />
-                              ) : (
-                                <ArrowUpDown className="w-3.5 h-3.5 opacity-50" />
-                              )}
-                            </button>
-                          </th>
-                          <th className="py-2 pr-4">MAC</th>
-                          <th className="py-2 pr-4">Perfil</th>
-                          <th className="py-2 pr-4">Uptime</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filteredSecrets.map((s: any, i: number) => (
-                          <tr key={`${s.source || "secret"}-${s.id || "n"}-${s.name}-${i}`} className="border-b last:border-0">
-
-                            <td className="py-2 pr-4 font-medium">
-                              <div className="flex items-center gap-1.5">
-                                <span>{s.name}</span>
-                                {s.remote_address ? (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    title={`Abrir interfaz web de ${s.name}`}
-                                    onClick={() =>
-                                      setBrowserTarget({
-                                        title: `${s.name} — ${s.remote_address}`,
-                                        directUrl: `http://${s.remote_address}:${portDraft.otro?.port || 80}/`,
-                                        proxyUrl: proxyUrl(
-                                          `/api/netaccess/${deviceId}/web/${s.remote_address}/${portDraft.otro?.port || 80}/`
-                                        ),
-                                        mikrotikId: deviceId,
-                                      })
-                                    }
-                                  >
-                                    <ExternalLink className="w-3.5 h-3.5 mr-1" /> Abrir
-                                  </Button>
-                                ) : null}
-                                {s.remote_address && canWinbox ? (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    title={`Abrir ${s.name} en tu WinBox remoto (deja ${s.remote_address} listo para Ctrl+V en "Connect to")`}
-                                    onClick={() => openWinboxClient(s.remote_address)}
-                                  >
-                                    <Monitor className="w-3.5 h-3.5 mr-1" /> WinBox
-                                  </Button>
-                                ) : null}
-                              </div>
-                            </td>
-                            <td className="py-2 pr-4 text-xs text-muted-foreground max-w-[220px] truncate" title={s.comment || ""}>
-                              <div className="flex items-center gap-1">
-                                <span className="truncate">{s.comment || "—"}</span>
-                                {canEditRed && s.source === "secret" && s.id && (
-                                  <Button size="sm" variant="ghost" title="Editar comentario" onClick={() => openEditSecret(s, "comment")}>
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </Button>
-                                )}
-                              </div>
-                            </td>
-                            <td className="py-2 pr-4">
-                              <Badge variant={s.online ? "default" : "secondary"}>
-                                {s.online ? "En línea" : s.disabled ? "Deshabilitado" : "Offline"}
-                              </Badge>
-                            </td>
-                            <td className="py-2 pr-4 font-mono text-xs">{s.remote_address || "—"}</td>
-                            <td className="py-2 pr-4 font-mono text-xs">{s.caller_id || "—"}</td>
-                            <td className="py-2 pr-4">
-                              <div className="flex items-center gap-1">
-                                <span>{s.profile || "—"}</span>
-                                {canEditRed && s.source === "secret" && s.id && (
-                                  <Button size="sm" variant="ghost" title="Cambiar perfil" onClick={() => openEditSecret(s, "profile")}>
-                                    <Pencil className="w-3.5 h-3.5" />
-                                  </Button>
-                                )}
-                              </div>
-                            </td>
-                            <td className="py-2 pr-4">{s.uptime || "—"}</td>
-                          </tr>
-                        ))}
-                        {!filteredSecrets.length && (
-                          <tr><td colSpan={7} className="py-6 text-center text-muted-foreground">Sin usuarios PPPoE</td></tr>
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </CardContent>
-            </Card>
-          </TabsContent>
 
           {/* ─── Desconexiones PPPoE ─── */}
           <TabsContent value="desconexiones" className="mt-4 space-y-4">
@@ -762,7 +625,17 @@ export default function Network() {
           {/* ─── Equipos ─── */}
           {/* ─── Antenas de clientes: acceso por SSH y cambios en lote ─── */}
           <TabsContent value="cpes" className="mt-4">
-            {deviceId ? <CpePanel deviceId={deviceId} /> : <p className="text-sm text-muted-foreground">Selecciona un MikroTik.</p>}
+            {deviceId ? <CpePanel deviceId={deviceId} onOpenWeb={(ip, name, brand) => {
+              const cfg = portDraft[brand && portDraft[brand] ? brand : "otro"];
+              const port = cfg?.port || 80;
+              const scheme = cfg?.protocol === "https" ? "https" : "http";
+              setBrowserTarget({
+                title: `${name} — ${ip}`,
+                directUrl: `${scheme}://${ip}:${port}/`,
+                proxyUrl: proxyUrl(`/api/netaccess/${deviceId}/web/${ip}/${port}/`),
+                mikrotikId: deviceId,
+              });
+            }} /> : <p className="text-sm text-muted-foreground">Selecciona un MikroTik.</p>}
           </TabsContent>
 
           {/* ─── Cableado LAN ─── */}

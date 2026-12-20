@@ -14,7 +14,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { toast } from "sonner";
-import { AlertTriangle, KeyRound, Loader2, RefreshCw, ScanSearch, UserCog, Plus, Trash2, CheckCircle2, XCircle, PlugZap, MonitorCog } from "lucide-react";
+import { AlertTriangle, KeyRound, Loader2, RefreshCw, ScanSearch, UserCog, Plus, Trash2, CheckCircle2, XCircle, PlugZap, MonitorCog, ExternalLink } from "lucide-react";
 import { openWinboxTo, winboxReadyText } from "@/lib/winbox-api";
 
 const QUALITY: Record<string, { label: string; className: string }> = {
@@ -339,7 +339,7 @@ function ProbeCard({ deviceId, onAction, busy }: {
   );
 }
 
-export function CpePanel({ deviceId }: { deviceId: string }) {
+export function CpePanel({ deviceId, onOpenWeb }: { deviceId: string; onOpenWeb?: (ip: string, name: string, brand: string | null) => void }) {
   const { isAdmin } = useAuth();
   // Técnico con solo "ver": lista, señal, LAN y botón Leer. Con "editar":
   // credenciales, prueba de equipo y cambio de usuario PPPoE.
@@ -666,6 +666,15 @@ export function CpePanel({ deviceId }: { deviceId: string }) {
                         >
                           <RefreshCw className="w-3.5 h-3.5 mr-1" /> Leer
                         </Button>
+                        {onOpenWeb && c.ip && (
+                          <Button
+                            size="sm" variant="ghost" className="h-7 px-2"
+                            title="Abrir la página web de esta antena (por el túnel de la sede)"
+                            onClick={() => onOpenWeb(c.ip, c.name || c.pppoe_user || c.ip, c.brand || null)}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5 mr-1" /> Abrir
+                          </Button>
+                        )}
                         {canWinbox && c.ip && c.brand !== "ubiquiti" && (
                           <Button
                             size="sm" variant="ghost" className="h-7 px-2"

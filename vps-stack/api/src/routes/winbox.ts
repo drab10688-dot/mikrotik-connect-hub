@@ -17,6 +17,7 @@ import {
   winboxImageReady,
   userWinboxConfig,
   setWinboxClipboard,
+  openWinboxWindow,
   UserWinboxSession,
 } from '../lib/user-winbox';
 
@@ -223,7 +224,9 @@ winboxRouter.post('/target', async (req: AuthRequest, res) => {
     // La dirección se deja en el portapapeles DEL WinBox (Ctrl+V en "Connect to")
     const ready = await waitWinboxReady(session, 20000).catch(() => false);
     const inWinbox = ready ? await setWinboxClipboard(session, address).catch(() => false) : false;
-    res.json({ success: true, data: { address, inWinbox, idleMinutes: userWinboxConfig.IDLE_MINUTES } });
+    // Y una ventana de WinBox con la dirección ya escrita (solo falta la clave)
+    const opened = ready ? await openWinboxWindow(session, address).catch(() => false) : false;
+    res.json({ success: true, data: { address, inWinbox, opened, idleMinutes: userWinboxConfig.IDLE_MINUTES } });
   } catch (e: any) {
     res.status(503).json({ success: false, error: e?.message || 'No se pudo abrir la antena en WinBox' });
   }

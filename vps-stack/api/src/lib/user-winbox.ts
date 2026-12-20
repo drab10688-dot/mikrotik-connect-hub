@@ -127,6 +127,24 @@ export async function getWinboxIp(session: UserWinboxSession): Promise<string | 
   return r.ok && /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : null;
 }
 
+/**
+ * Abre una ventana de WinBox con la dirección ya escrita en "Connect to"
+ * (WinBox 4 acepta `WinBox <dirección>`; probado con 4.4). La ventana base del
+ * bucle sigue abierta; las que abrió Omnisync antes se cierran para no acumularlas.
+ */
+export async function openWinboxWindow(session: UserWinboxSession, address: string): Promise<boolean> {
+  if (!/^[0-9.:]{7,21}$/.test(address)) return false;
+  await docker(['exec', '-u', 'abc', session.container, 'sh', '-c', 'pkill -f "^/opt/winbox/WinBox [0-9]" 2>/dev/null; true'], 10000);
+  const r = await docker(
+    [
+      'exec', '-d', '-u', 'abc', '-e', `WBTEXT=${address}`, session.container, 'sh', '-c',
+      'cd /opt/winbox && HOME=/config XDG_RUNTIME_DIR=/config/.XDG WAYLAND_DISPLAY=wayland-0 DISPLAY=:0 exec /opt/winbox/WinBox "$WBTEXT" >/dev/null 2>&1',
+    ],
+    15000,
+  );
+  return r.ok;
+}
+
 /** Espera a que el servidor gráfico (Selkies/Wayland) esté listo. */
 /**
  * Pone `text` (IP:puerto) en el portapapeles DEL WinBox remoto: X11 :0 (lo usa

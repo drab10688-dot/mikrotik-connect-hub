@@ -29,7 +29,7 @@ export const winboxApi = {
    * firewall del WinBox. Devuelve "IP:puerto" (puerto WinBox del ISP).
    */
   target: async (mikrotikId: string, ip: string, plain = false) =>
-    data<{ address: string; inWinbox: boolean }>(await apiPost<any>('/winbox/target', { mikrotikId, ip, plain })),
+    data<{ address: string; inWinbox: boolean; opened?: boolean }>(await apiPost<any>('/winbox/target', { mikrotikId, ip, plain })),
 };
 
 /**
@@ -42,10 +42,10 @@ export async function openWinboxTo(
   mikrotikId: string,
   ip: string,
   plain = false,
-): Promise<{ address: string; copied: boolean; inWinbox: boolean }> {
+): Promise<{ address: string; copied: boolean; inWinbox: boolean; opened?: boolean }> {
   const tab = window.open('', '_blank');
   try {
-    const { address, inWinbox } = await winboxApi.target(mikrotikId, ip, plain);
+    const { address, inWinbox, opened } = await winboxApi.target(mikrotikId, ip, plain);
     const copied = await navigator.clipboard.writeText(address).then(() => true, () => false);
     const token = getToken();
     if (token) {
@@ -54,7 +54,7 @@ export async function openWinboxTo(
     const url = remoteDesktopUrl('winbox');
     if (tab) tab.location.href = url;
     else window.location.href = url;
-    return { address, copied, inWinbox };
+    return { address, copied, inWinbox, opened };
   } catch (e) {
     tab?.close();
     throw e;
@@ -91,7 +91,8 @@ export async function openWinbox(address?: string): Promise<boolean> {
 }
 
 /** Aviso tras abrir un equipo en WinBox: dónde quedó la dirección. */
-export function winboxReadyText(r: { address: string; copied: boolean; inWinbox: boolean }): string {
+export function winboxReadyText(r: { address: string; copied: boolean; inWinbox: boolean; opened?: boolean }): string {
+  if (r.opened) return `${r.address} ya está escrito en tu WinBox: pon la clave y pulsa Connect`;
   if (r.inWinbox) return `${r.address} listo: en tu WinBox haz clic en "Connect to" y pulsa Ctrl+V`;
   if (r.copied) return `${r.address} copiado en tu PC: escríbelo o pégalo en "Connect to" del WinBox`;
   return `Escribe ${r.address} en "Connect to" del WinBox`;
