@@ -5,7 +5,7 @@ import { pool } from '../lib/db';
 import { getUispConn, listInternetPlans, unsealSecret, crm } from '../lib/uisp';
 import crypto from 'crypto';
 import { techOrgs, findPlan } from '../lib/tech-orgs';
-import { createClientKit, cleanKitClient } from '../lib/tech-register';
+import { createClientKit, cleanKitClient, EMAIL_RE } from '../lib/tech-register';
 import { newRef, runRegistration } from '../lib/tech-register';
 import { pppoeOnline, pppoeTrace, notifyIsp, notifyIspPhoto, settingsRow } from './install';
 
@@ -156,6 +156,7 @@ techPublicRouter.post('/registrations', techAuth, async (req: TechReq, res: Resp
     if (!client.first_name || !client.last_name) return res.status(400).json({ error: 'Faltan nombre y apellido del cliente' });
     if (!client.cedula) return res.status(400).json({ error: 'Falta la cédula del cliente' });
     if (!client.phone) return res.status(400).json({ error: 'Falta el teléfono del cliente' });
+    if (!EMAIL_RE.test(client.email)) return res.status(400).json({ error: 'Falta un correo válido del cliente' });
     const planId = Number(b.plan_id);
     const hit = findPlan(t, planId, b.org_id ? Number(b.org_id) : null);
     if (!hit) return res.status(400).json({ error: 'Ese plan no está habilitado para ti' });
@@ -437,7 +438,7 @@ techPublicRouter.post('/kits', techAuth, async (req: TechReq, res: Response) => 
     const t = req.tech;
     if (!t.can_kits) return res.status(403).json({ error: 'No tienes permiso para crear kits' });
     const b = req.body || {};
-    const cl = cleanKitClient(b.client || {});
+    const cl = cleanKitClient(b.client || {}, true);
     if (!cl.ok) return res.status(400).json({ error: (cl as { error: string }).error });
     const c = (cl as { client: any }).client;
     // El mismo kit enviado dos veces (misma cédula en 10 minutos)

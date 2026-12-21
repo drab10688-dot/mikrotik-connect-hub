@@ -78,7 +78,7 @@ async function stepUm(r: any, c: UispConn | null) {
       [r.id, username, sealSecret(password), ip]);
     await umCreateUser(r.um_device_id, {
       customer: r.um_customer, username, password, ip, profile: r.profile,
-      comment: `Omnisync ${r.ref} - ${r.tech_name || ''}${r.crm_client_id ? ` - CRM ${r.crm_client_id}` : ''}${r.client?.cedula ? ` - CC ${r.client.cedula}` : ''}`,
+      comment: [r.crm_client_id ? `CRM ${r.crm_client_id}` : '', r.client?.cedula ? `CC ${r.client.cedula}` : ''].filter(Boolean).join(' - ') || undefined,
       info: {
         first: r.client?.first_name, last: r.client?.last_name, phone: r.client?.phone, email: r.client?.email,
         location: [r.client?.address, r.client?.city].filter(Boolean).join(', '),
@@ -320,7 +320,9 @@ export interface KitClient {
 }
 
 /** Valida los datos del cliente que llegan del panel o de la app del técnico. */
-export function cleanKitClient(cl: any): { ok: true; client: KitClient } | { ok: false; error: string } {
+export const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$/;
+
+export function cleanKitClient(cl: any, requireEmail = false): { ok: true; client: KitClient } | { ok: false; error: string } {
   const client: KitClient = {
     first_name: s(cl?.first_name, 80), last_name: s(cl?.last_name, 80), cedula: s(cl?.cedula, 30).replace(/[^0-9A-Za-z-]/g, ''),
     phone: s(cl?.phone, 30), email: s(cl?.email, 120), address: s(cl?.address, 200), city: s(cl?.city, 80),
@@ -329,6 +331,7 @@ export function cleanKitClient(cl: any): { ok: true; client: KitClient } | { ok:
   if (!client.cedula) return { ok: false, error: 'Falta la cédula del cliente' };
   if (!client.phone) return { ok: false, error: 'Falta el teléfono del cliente' };
   if (!client.address) return { ok: false, error: 'Falta la dirección del cliente' };
+  if (requireEmail && !EMAIL_RE.test(client.email)) return { ok: false, error: 'Falta un correo válido del cliente' };
   return { ok: true, client };
 }
 

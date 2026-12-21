@@ -60,12 +60,18 @@ public class TechActivity extends Activity implements LocationListener {
     private static final int DARK = Color.parseColor("#112233");
     private static final int RED = Color.parseColor("#b3261e");
     private static final int GREEN = Color.parseColor("#1e8e3e");
+    private static final int BLUE2 = Color.parseColor("#14506a");
+    private static final int AMBER = Color.parseColor("#a15c00");
+    private static final int BG = Color.parseColor("#eef3f6");
+    private static final int LINE = Color.parseColor("#d5dee6");
+    private static final int MUTED = Color.parseColor("#5b6b7a");
+    private static final String[] STEP_NAMES = {"Datos del cliente", "Fotos", "Antena", "Registrar"};
     private static final int REQ_CAMERA = 10, REQ_GALLERY = 20;
     private static final String[] KINDS = {"mac", "cedula", "recibo"};
     private static final String[] KIND_LABEL = {"Etiqueta con la MAC (obligatoria)", "Cédula (opcional)", "Recibo de energía (opcional)"};
 
     private final Handler ui = new Handler(Looper.getMainLooper());
-    private LinearLayout box;
+    private LinearLayout box, root;
     private SharedPreferences prefs;
     private String token;
     private JSONObject me;
@@ -84,6 +90,7 @@ public class TechActivity extends Activity implements LocationListener {
     private volatile Integer signal;
     private volatile boolean linked;
     private String regId, ref, pppUser, pppPass;
+    private String kitBrand;   // marca escogida al crear un kit (se conserva si hay error)
 
     private Bitmap techLogo;   // logo del técnico (Técnicos → Logo en su app)
     private LocationManager locations;
@@ -103,7 +110,185 @@ public class TechActivity extends Activity implements LocationListener {
         return t;
     }
 
-    private TextView para(String s) { return text(s, 15, false, Color.DKGRAY); }
+    private TextView para(String s) { return text(s, 15, false, MUTED); }
+
+    // ── Piezas de diseño ──
+    private GradientDrawable round(int color, float r) {
+        GradientDrawable g = new GradientDrawable(); g.setColor(color); g.setCornerRadius(dp(r)); return g;
+    }
+
+    private GradientDrawable grad(int a, int b, float r) {
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TL_BR, new int[]{a, b});
+        g.setCornerRadius(dp(r)); return g;
+    }
+
+    private LinearLayout.LayoutParams mw(int top) {
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(top); return lp;
+    }
+
+    /** Tarjeta blanca: lo que se agregue hasta cardClose() queda adentro. */
+    private final java.util.ArrayDeque<LinearLayout> boxes = new java.util.ArrayDeque<>();
+    private LinearLayout cardOpen() {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(16), dp(10), dp(16), dp(14));
+        GradientDrawable g = round(Color.WHITE, 16); g.setStroke(dp(1), LINE);
+        c.setBackground(g);
+        box.addView(c, mw(12));
+        boxes.push(box);
+        box = c;
+        return c;
+    }
+    private void cardClose() { if (!boxes.isEmpty()) box = boxes.pop(); }
+
+    /** Subtítulo de sección. */
+    private TextView section(String s) {
+        TextView t = text(s, 17, true, DARK);
+        t.setPadding(dp(2), dp(16), 0, dp(2));
+        return t;
+    }
+
+    /** Fila "icono  etiqueta / valor" para resúmenes. */
+    private void row(String icon, String label, String value) {
+        LinearLayout r = new LinearLayout(this);
+        r.setOrientation(LinearLayout.HORIZONTAL);
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        r.setPadding(0, dp(6), 0, dp(6));
+        TextView i = new TextView(this); i.setText(icon); i.setTextSize(20); i.setGravity(Gravity.CENTER);
+        i.setBackground(round(Color.parseColor("#e3f1f6"), 20));
+        r.addView(i, new LinearLayout.LayoutParams(dp(40), dp(40)));
+        LinearLayout tx = new LinearLayout(this); tx.setOrientation(LinearLayout.VERTICAL); tx.setPadding(dp(12), 0, 0, 0);
+        TextView l = new TextView(this); l.setText(label); l.setTextSize(12); l.setTextColor(MUTED); tx.addView(l);
+        TextView v = new TextView(this); v.setText(value); v.setTextSize(16); v.setTextColor(DARK); tx.addView(v);
+        r.addView(tx, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        box.addView(r);
+    }
+
+    /** Opción seleccionable con forma de tarjeta (planes, marca, medio de pago). */
+    private RadioButton option(RadioGroup g, String label, int id, boolean checked) {
+        RadioButton rb = new RadioButton(this);
+        rb.setText(label); rb.setTextSize(16); rb.setTextColor(DARK); rb.setId(id);
+        rb.setPadding(dp(8), dp(12), dp(12), dp(12));
+        android.graphics.drawable.StateListDrawable s = new android.graphics.drawable.StateListDrawable();
+        GradientDrawable on = round(Color.parseColor("#e3f1f6"), 12); on.setStroke(dp(2), BLUE);
+        GradientDrawable off = round(Color.WHITE, 12); off.setStroke(dp(1), LINE);
+        s.addState(new int[]{android.R.attr.state_checked}, on);
+        s.addState(new int[]{}, off);
+        rb.setBackground(s);
+        if (Build.VERSION.SDK_INT >= 21) rb.setButtonTintList(android.content.res.ColorStateList.valueOf(BLUE));
+        RadioGroup.LayoutParams lp = new RadioGroup.LayoutParams(RadioGroup.LayoutParams.MATCH_PARENT, RadioGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        g.addView(rb, lp);
+        if (checked) rb.setChecked(true);
+        return rb;
+    }
+
+    /** Aviso de color (amarillo = atención, rojo = error, verde = bien). */
+    private TextView banner(String s, int color, int bgColor) {
+        TextView t = new TextView(this);
+        t.setText(s); t.setTextSize(14); t.setTextColor(color);
+        t.setPadding(dp(14), dp(12), dp(14), dp(12));
+        t.setBackground(round(bgColor, 12));
+        box.addView(t, mw(12));
+        return t;
+    }
+
+    /** Elemento de lista con etiqueta de estado de color. */
+    private void itemCard(LinearLayout parent, String title, String sub, String chip, int chipColor) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable g = round(Color.WHITE, 14); g.setStroke(dp(1), LINE);
+        c.setBackground(g);
+        LinearLayout top = new LinearLayout(this); top.setOrientation(LinearLayout.HORIZONTAL); top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = new TextView(this); t.setText(title); t.setTextSize(15); t.setTypeface(Typeface.DEFAULT_BOLD); t.setTextColor(DARK);
+        top.addView(t, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        if (chip != null) {
+            TextView ch = new TextView(this); ch.setText(chip); ch.setTextSize(12); ch.setTypeface(Typeface.DEFAULT_BOLD); ch.setTextColor(chipColor);
+            ch.setPadding(dp(10), dp(4), dp(10), dp(4));
+            ch.setBackground(round(Color.argb(30, Color.red(chipColor), Color.green(chipColor), Color.blue(chipColor)), 20));
+            top.addView(ch);
+        }
+        c.addView(top);
+        if (sub != null && !sub.isEmpty()) {
+            TextView s = new TextView(this); s.setText(sub); s.setTextSize(13); s.setTextColor(MUTED); s.setPadding(0, dp(4), 0, 0);
+            c.addView(s);
+        }
+        parent.addView(c, mw(8));
+    }
+
+    /** Cuadro grande del inicio (icono + texto). */
+    private LinearLayout tile(String icon, String label, String sub, int tint, boolean hero, View.OnClickListener l) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(hero ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        c.setGravity(hero ? Gravity.CENTER_VERTICAL : Gravity.START);
+        c.setPadding(dp(16), dp(16), dp(16), dp(16));
+        if (hero) c.setBackground(grad(BLUE, BLUE2, 18));
+        else { GradientDrawable g = round(Color.WHITE, 18); g.setStroke(dp(1), LINE); c.setBackground(g); }
+        if (Build.VERSION.SDK_INT >= 21) c.setElevation(dp(hero ? 4 : 1));
+        TextView i = new TextView(this); i.setText(icon); i.setTextSize(hero ? 30 : 24); i.setGravity(Gravity.CENTER);
+        i.setBackground(round(hero ? Color.argb(50, 255, 255, 255) : Color.argb(30, Color.red(tint), Color.green(tint), Color.blue(tint)), 28));
+        c.addView(i, new LinearLayout.LayoutParams(dp(hero ? 60 : 50), dp(hero ? 60 : 50)));
+        LinearLayout tx = new LinearLayout(this); tx.setOrientation(LinearLayout.VERTICAL);
+        tx.setPadding(hero ? dp(14) : 0, hero ? 0 : dp(10), 0, 0);
+        TextView t = new TextView(this); t.setText(label); t.setTextSize(hero ? 19 : 15); t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setTextColor(hero ? Color.WHITE : DARK); tx.addView(t);
+        if (sub != null) { TextView s = new TextView(this); s.setText(sub); s.setTextSize(12); s.setTextColor(hero ? Color.parseColor("#d3eaf2") : MUTED); tx.addView(s); }
+        c.addView(tx, hero ? new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1) : new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
+        c.setClickable(true);
+        c.setOnClickListener(l);
+        c.setOnTouchListener((v, e) -> {
+            if (e.getAction() == android.view.MotionEvent.ACTION_DOWN) v.setAlpha(0.75f);
+            else if (e.getAction() == android.view.MotionEvent.ACTION_UP || e.getAction() == android.view.MotionEvent.ACTION_CANCEL) v.setAlpha(1f);
+            return false;
+        });
+        return c;
+    }
+
+    // ── Trabajando: bloquea botones y "atrás" mientras el servidor termina ──
+    private boolean busy;
+    /** Ficha que se escanea, sin decir qué se está haciendo (registros, kits y pagos). */
+    private void busy(String title) {
+        screen(0, title);
+        busy = true;
+        add(new TechDraw.Ficha(this));
+        TextView st = text("Registrando…", 20, true, BLUE);
+        st.setGravity(Gravity.CENTER);
+        TextView n = para("No cierres la app ni regreses mientras termina.");
+        n.setGravity(Gravity.CENTER);
+    }
+
+    /** Con la antena: ondas de antena y lo que va haciendo. */
+    private void busy(String title, final String[] stages) {
+        screen(0, title);
+        busy = true;
+        add(new Draw.Scan(this));
+        final TextView st = text(stages[0], 18, true, BLUE);
+        st.setGravity(Gravity.CENTER);
+        android.widget.ProgressBar pb = new android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        pb.setIndeterminate(true);
+        if (Build.VERSION.SDK_INT >= 21) pb.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(BLUE));
+        box.addView(pb, mw(10));
+        TextView n = para("No cierres la app ni regreses mientras termina.");
+        n.setGravity(Gravity.CENTER);
+        if (stages.length > 1) {
+            final int[] k = {0};
+            ui.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (!busy || st.getParent() != box || k[0] >= stages.length - 1) return;
+                    st.setText(stages[++k[0]]);
+                    ui.postDelayed(this, 3500);
+                }
+            }, 3500);
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (busy) { Toasts.show(this, "Espera a que termine, todavía se está registrando"); return; }
+        super.onBackPressed();
+    }
 
     private TextView title(String s) {
         TextView t = text(s, 22, true, DARK);
@@ -113,14 +298,14 @@ public class TechActivity extends Activity implements LocationListener {
 
     private Button button(String s, boolean primary, View.OnClickListener l) {
         Button b = new Button(this);
-        b.setText(s); b.setAllCaps(false); b.setTextSize(16);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(12));
-        if (primary) { bg.setColor(BLUE); b.setTextColor(Color.WHITE); }
-        else { bg.setColor(Color.WHITE); bg.setStroke(dp(1), BLUE); b.setTextColor(BLUE); }
+        b.setText(s); b.setAllCaps(false); b.setTextSize(16); b.setTypeface(Typeface.DEFAULT_BOLD);
+        GradientDrawable bg;
+        if (primary) { bg = grad(BLUE, BLUE2, 14); b.setTextColor(Color.WHITE); }
+        else { bg = round(Color.WHITE, 14); bg.setStroke(dp(1.5f), BLUE); b.setTextColor(BLUE); }
         b.setBackground(bg);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(52));
-        lp.topMargin = dp(10);
+        if (Build.VERSION.SDK_INT >= 21) { b.setStateListAnimator(null); b.setElevation(primary ? dp(3) : 0); }
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(54));
+        lp.topMargin = dp(12);
         b.setLayoutParams(lp);
         b.setOnClickListener(l);
         box.addView(b);
@@ -128,30 +313,63 @@ public class TechActivity extends Activity implements LocationListener {
     }
 
     private EditText field(String hint, int type, String value) {
+        TextView l = new TextView(this);
+        l.setText(hint); l.setTextSize(13); l.setTypeface(Typeface.DEFAULT_BOLD); l.setTextColor(MUTED);
+        l.setPadding(dp(4), dp(12), 0, dp(5));
+        box.addView(l);
         EditText e = new EditText(this);
-        e.setHint(hint); e.setInputType(type); e.setSingleLine(true); e.setTextSize(17);
+        e.setInputType(type); e.setSingleLine(true); e.setTextSize(17); e.setTextColor(DARK);
+        e.setPadding(dp(14), dp(13), dp(14), dp(13));
+        final GradientDrawable g = round(Color.WHITE, 12);
+        g.setStroke(dp(1), LINE);
+        e.setBackground(g);
+        e.setOnFocusChangeListener((v, f) -> g.setStroke(dp(f ? 2 : 1), f ? BLUE : LINE));
         if (value != null) e.setText(value);
-        box.addView(e);
+        box.addView(e, mw(0));
         return e;
     }
 
-    private void screen(int step, String t) {
+    private void screen(int step, String t) { screen(step, t, null); }
+
+    /** Encabezado de color con logo, título y subtítulo; abajo, los pasos del registro. */
+    private void screen(int step, String t, String sub) {
         stopAiming();
+        busy = false;
+        boxes.clear();
+        box = root;
         box.removeAllViews();
-        if (techLogo != null) {
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.VERTICAL);
+        head.setGravity(Gravity.CENTER_HORIZONTAL);
+        head.setPadding(dp(18), dp(16), dp(18), dp(18));
+        head.setBackground(grad(BLUE, BLUE2, 22));
+        if (Build.VERSION.SDK_INT >= 21) head.setElevation(dp(4));
+        if (techLogo != null || me == null) {
             ImageView lg = new ImageView(this);
-            lg.setImageBitmap(techLogo);
+            if (techLogo != null) lg.setImageBitmap(techLogo); else lg.setImageResource(R.drawable.logo);
             lg.setAdjustViewBounds(true);
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(step == 0 ? 80 : 48));
-            lp.bottomMargin = dp(8);
-            box.addView(lg, lp);
+            lg.setBackground(round(Color.WHITE, 14));
+            lg.setPadding(dp(10), dp(6), dp(10), dp(6));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(step == 0 ? 72 : 48));
+            lp.bottomMargin = dp(10);
+            head.addView(lg, lp);
         }
+        TextView tt = new TextView(this);
+        tt.setText(t); tt.setTextSize(21); tt.setTypeface(Typeface.DEFAULT_BOLD); tt.setTextColor(Color.WHITE); tt.setGravity(Gravity.CENTER);
+        head.addView(tt);
+        if (sub != null && !sub.isEmpty()) {
+            TextView s = new TextView(this);
+            s.setText(sub); s.setTextSize(14); s.setTextColor(Color.parseColor("#d3eaf2")); s.setGravity(Gravity.CENTER); s.setPadding(0, dp(2), 0, 0);
+            head.addView(s);
+        }
+        LinearLayout.LayoutParams hp = mw(0);
+        hp.bottomMargin = dp(8);
+        box.addView(head, hp);
         if (step > 0) {
             box.addView(new Draw.Steps(this, 4, step));
-            TextView s = text("Paso " + step + " de 4", 13, false, Color.GRAY);
+            TextView s = text("Paso " + step + " de 4 · " + STEP_NAMES[step - 1], 13, true, BLUE);
             s.setGravity(Gravity.CENTER);
         }
-        title(t);
     }
 
     private void error(TextView where, String msg) { where.setTextColor(RED); where.setText(msg); }
@@ -168,17 +386,18 @@ public class TechActivity extends Activity implements LocationListener {
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
-        getWindow().setStatusBarColor(Color.WHITE);
+        getWindow().setStatusBarColor(BG);
         if (Build.VERSION.SDK_INT >= 23) getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(22), dp(22), dp(22), dp(22));
-        box.setBackgroundColor(Color.WHITE);
+        root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(14), dp(16), dp(24));
+        root.setBackgroundColor(BG);
+        box = root;
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
-        sv.setBackgroundColor(Color.WHITE);
-        sv.addView(box);
+        sv.setBackgroundColor(BG);
+        sv.addView(root);
         setContentView(sv);
         Net.fitSystemBars(sv);
         prefs = getSharedPreferences("tech", MODE_PRIVATE);
@@ -198,16 +417,11 @@ public class TechActivity extends Activity implements LocationListener {
 
     // ── Inicio de sesión ──
     private void login(String err) {
-        screen(0, "Omnisync Técnico");
-        if (techLogo == null) {
-            ImageView logo = new ImageView(this);
-            logo.setImageResource(R.drawable.logo);
-            logo.setAdjustViewBounds(true);
-            box.addView(logo, 0, new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(90)));
-        }
-        para("Entra con el usuario y la contraseña que te dio el administrador.");
+        screen(0, "Bienvenido", "Entra con el usuario que te dio el administrador");
+        cardOpen();
         final EditText user = field("Usuario", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD, prefs.getString("user", ""));
         final EditText pass = field("Contraseña", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD, null);
+        cardClose();
         final TextView msg = para("");
         if (err != null) error(msg, err);
         button("Entrar", true, v -> {
@@ -310,48 +524,64 @@ public class TechActivity extends Activity implements LocationListener {
 
     // ── Inicio ──
     private void home() {
-        screen(0, "Hola, " + me.optString("name"));
-        if (!me.optString("isp").isEmpty()) { TextView t = para(me.optString("isp")); t.setGravity(Gravity.CENTER); }
+        screen(0, "Hola, " + me.optString("name").trim().split("\\s+")[0] + " 👋", me.optString("isp"));
         JSONArray miss = me.optJSONArray("missing");
         if (miss != null && miss.length() > 0) {
             // El detalle (User Manager, rangos, planes) es interno: lo ve el admin en el panel.
-            TextView w = para("⚠️ Tu cuenta todavía no está lista para registrar clientes. Avísale al administrador.");
-            w.setTextColor(Color.parseColor("#8a5300"));
+            banner("⚠️ Tu cuenta todavía no está lista para registrar clientes. Avísale al administrador.", AMBER, Color.parseColor("#fff4de"));
         }
-        button("Registrar cliente nuevo", true, v -> { resetDraft(); pickOrg(false); });
+        LinearLayout hero = tile("📡", "Registrar cliente nuevo", "Datos, fotos, antena y listo", BLUE, true, v -> { resetDraft(); pickOrg(false); });
+        box.addView(hero, mw(14));
+        // Cuadros de 2 en 2 según los permisos
+        List<View> tiles = new ArrayList<>();
         if (me.optBoolean("can_kits")) {
-            button("📦 Crear kit para un cliente", false, v -> { resetDraft(); pickOrg(true); });
-            button("📋 Mis kits", false, v -> myKits());
+            tiles.add(tile("📦", "Crear kit", "El cliente instala solo", Color.parseColor("#7b4ce0"), false, v -> { resetDraft(); pickOrg(true); }));
+            tiles.add(tile("📋", "Mis kits", "Cómo va cada uno", Color.parseColor("#7b4ce0"), false, v -> myKits()));
         }
         if (me.optBoolean("can_payments")) {
-            button("💵 Registrar pago", true, v -> payFind(null));
-            button("📊 Mis pagos", false, v -> myPayments(null));
+            tiles.add(tile("💵", "Registrar pago", "Entra directo al sistema", GREEN, false, v -> payFind(null)));
+            tiles.add(tile("📊", "Mis pagos", "Hoy, semana y mes", GREEN, false, v -> myPayments(null)));
         }
-        final TextView list = text("Tus últimos registros", 17, true, DARK);
+        for (int i = 0; i < tiles.size(); i += 2) {
+            LinearLayout r = new LinearLayout(this);
+            r.setOrientation(LinearLayout.HORIZONTAL);
+            for (int j = i; j < i + 2; j++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1);
+                if (j > i) lp.leftMargin = dp(10);
+                if (j < tiles.size()) r.addView(tiles.get(j), lp); else r.addView(new View(this), lp);
+            }
+            box.addView(r, mw(10));
+        }
+        final TextView list = section("Tus últimos registros");
         final LinearLayout items = new LinearLayout(this);
         items.setOrientation(LinearLayout.VERTICAL);
         box.addView(items);
+        final TextView wait = para("Cargando…");
         bg(() -> {
             try {
                 final JSONArray arr = Net.tech("GET", "/registrations", null, token, 20000).optJSONArray("items");
                 ui.post(() -> {
-                    if (arr == null || arr.length() == 0) { list.setText("Todavía no has registrado clientes"); return; }
+                    wait.setText("");
+                    if (arr == null || arr.length() == 0) { wait.setText("Todavía no has registrado clientes. ¡Empieza con el botón de arriba!"); return; }
                     for (int i = 0; i < arr.length(); i++) {
                         JSONObject o = arr.optJSONObject(i);
                         String st = o.optString("status");
-                        String label = "online".equals(st) ? "✅ Conectado" : "pending".equals(st) ? "🕓 Esperando conexión" : "error".equals(st) ? "⚠️ Incompleto" : "…";
-                        TextView t = new TextView(this);
-                        t.setText(o.optString("first_name") + " " + o.optString("last_name") + "  ·  " + label + "\n"
-                                + o.optString("plan_name") + "  ·  " + o.optString("ref") + "  ·  " + o.optString("created_at").replace('T', ' ').substring(0, Math.min(16, o.optString("created_at").length())));
-                        t.setTextSize(14); t.setTextColor(Color.DKGRAY); t.setPadding(0, dp(6), 0, dp(6));
-                        items.addView(t);
+                        String chip = "online".equals(st) ? "✓ Conectado" : "pending".equals(st) ? "Esperando conexión" : "error".equals(st) ? "Incompleto" : "…";
+                        int col = "online".equals(st) ? GREEN : "pending".equals(st) ? AMBER : "error".equals(st) ? RED : MUTED;
+                        String at = o.optString("created_at");
+                        itemCard(items, o.optString("first_name") + " " + o.optString("last_name"),
+                                o.optString("plan_name") + "  ·  " + o.optString("ref") + "  ·  " + at.replace('T', ' ').substring(0, Math.min(16, at.length())),
+                                chip, col);
                     }
                 });
             } catch (Exception e) {
-                ui.post(() -> list.setText("No se pudieron cargar tus registros"));
+                ui.post(() -> wait.setText("No se pudieron cargar tus registros"));
             }
         });
-        button("Cerrar sesión", false, v -> logout());
+        TextView out = text("Cerrar sesión", 15, true, BLUE);
+        out.setGravity(Gravity.CENTER);
+        out.setPadding(0, dp(22), 0, dp(8));
+        out.setOnClickListener(v -> logout());
         refreshMe();
     }
 
@@ -391,35 +621,29 @@ public class TechActivity extends Activity implements LocationListener {
         planId = -1; planName = ""; photos.clear(); orgId = null; orgPlans = null;
         if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).close();
         antenna = null; brand = null; model = null; sectorName = null; macs.clear(); signal = null; linked = false;
-        regId = null; ref = null; pppUser = null; pppPass = null;
+        regId = null; ref = null; pppUser = null; pppPass = null; kitBrand = null;
     }
 
     // ── 1. Datos del cliente ──
     private void form(String err) {
         screen(1, "Datos del cliente");
         startLocation();
+        section("👤 Cliente");
+        cardOpen();
         final EditText first = field("Nombres", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("first_name", null));
         final EditText last = field("Apellidos", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("last_name", null));
         final EditText ced = field("Cédula", InputType.TYPE_CLASS_NUMBER, client.optString("cedula", null));
+        cardClose();
+        section("📱 Contacto y dirección");
+        cardOpen();
         final EditText phone = field("Celular", InputType.TYPE_CLASS_PHONE, client.optString("phone", null));
-        final EditText mail = field("Correo (opcional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, client.optString("email", null));
+        final EditText mail = field("Correo", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, client.optString("email", null));
         final EditText addr = field("Dirección o vereda", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, client.optString("address", null));
         final EditText city = field("Municipio", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("city", null));
-        text("Plan", 17, true, DARK);
-        final RadioGroup rg = new RadioGroup(this);
-        JSONArray plans = orgPlans != null ? orgPlans : me.optJSONArray("plans");
-        for (int i = 0; plans != null && i < plans.length(); i++) {
-            JSONObject p = plans.optJSONObject(i);
-            RadioButton rb = new RadioButton(this);
-            String extra = !p.isNull("price") ? "  ·  $" + String.format(Locale.ROOT, "%,.0f", p.optDouble("price")).replace(',', '.') : "";
-            rb.setText(p.optString("name") + extra);
-            rb.setTextSize(16);
-            rb.setId(p.optInt("id"));
-            rb.setChecked(p.optInt("id") == planId);
-            rg.addView(rb);
-        }
-        box.addView(rg);
-        final TextView gps = para(here != null ? gpsText() : "Buscando ubicación GPS…");
+        cardClose();
+        section("📶 Plan");
+        final RadioGroup rg = planOptions(planId);
+        final TextView gps = banner(here != null ? gpsText() : "📍 Buscando ubicación GPS…", BLUE, Color.parseColor("#e3f1f6"));
         gpsLabel = gps;
         final TextView msg = para("");
         if (err != null) error(msg, err);
@@ -436,6 +660,7 @@ public class TechActivity extends Activity implements LocationListener {
             if (client.optString("first_name").isEmpty() || client.optString("last_name").isEmpty()) { error(msg, "Faltan nombres y apellidos"); return; }
             if (client.optString("cedula").length() < 5) { error(msg, "Revisa la cédula"); return; }
             if (client.optString("phone").replaceAll("[^0-9]", "").length() < 7) { error(msg, "Revisa el celular"); return; }
+            if (!client.optString("email").matches("[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}")) { error(msg, "Escribe un correo válido (ej. nombre@gmail.com)"); return; }
             int sel = rg.getCheckedRadioButtonId();
             if (sel == -1) { error(msg, "Escoge el plan"); return; }
             planId = sel;
@@ -444,6 +669,19 @@ public class TechActivity extends Activity implements LocationListener {
             photosScreen();
         });
         button("Cancelar", false, v -> home());
+    }
+
+    /** Planes de la organización escogida, como tarjetas seleccionables. */
+    private RadioGroup planOptions(int selected) {
+        final RadioGroup rg = new RadioGroup(this);
+        JSONArray plans = orgPlans != null ? orgPlans : me.optJSONArray("plans");
+        for (int i = 0; plans != null && i < plans.length(); i++) {
+            JSONObject p = plans.optJSONObject(i);
+            String extra = !p.isNull("price") ? "  ·  $" + String.format(Locale.ROOT, "%,.0f", p.optDouble("price")).replace(',', '.') : "";
+            option(rg, p.optString("name") + extra, p.optInt("id"), p.optInt("id") == selected);
+        }
+        box.addView(rg);
+        return rg;
     }
 
     // ── Organización (si el técnico instala en varias) ──
@@ -471,33 +709,28 @@ public class TechActivity extends Activity implements LocationListener {
 
     // ── Kit para que el cliente instale solo ──
     private void kitForm(String err) {
-        screen(0, "Kit para un cliente");
-        para("Se crea el cliente con su plan y te doy un código. El cliente instala la antena con la app y el código; "
-                + "al conectar se registra la antena sola.");
+        screen(0, "Kit para un cliente", "El cliente instala la antena solo con la app");
+        banner("📦 Se crea el cliente con su plan y te doy un código. El cliente instala con la app y el código; al conectar se registra la antena sola.",
+                BLUE, Color.parseColor("#e3f1f6"));
+        section("👤 Cliente");
+        cardOpen();
         final EditText first = field("Nombres", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("first_name", null));
         final EditText last = field("Apellidos", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("last_name", null));
         final EditText ced = field("Cédula", InputType.TYPE_CLASS_NUMBER, client.optString("cedula", null));
+        cardClose();
+        section("📱 Contacto y dirección");
+        cardOpen();
         final EditText phone = field("Celular (WhatsApp)", InputType.TYPE_CLASS_PHONE, client.optString("phone", null));
-        final EditText mail = field("Correo (opcional)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, client.optString("email", null));
+        final EditText mail = field("Correo", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS, client.optString("email", null));
         final EditText addr = field("Dirección o vereda", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES, client.optString("address", null));
         final EditText city = field("Municipio", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS, client.optString("city", null));
-        text("Plan", 17, true, DARK);
-        final RadioGroup rg = new RadioGroup(this);
-        JSONArray plans = orgPlans != null ? orgPlans : me.optJSONArray("plans");
-        for (int i = 0; plans != null && i < plans.length(); i++) {
-            JSONObject p = plans.optJSONObject(i);
-            RadioButton rb = new RadioButton(this);
-            String extra = !p.isNull("price") ? "  ·  $" + String.format(Locale.ROOT, "%,.0f", p.optDouble("price")).replace(',', '.') : "";
-            rb.setText(p.optString("name") + extra);
-            rb.setTextSize(16);
-            rb.setId(p.optInt("id"));
-            rg.addView(rb);
-        }
-        box.addView(rg);
-        text("Antena del kit", 17, true, DARK);
+        cardClose();
+        section("📶 Plan");
+        final RadioGroup rg = planOptions(planId);
+        section("📡 Antena del kit");
         final RadioGroup br = new RadioGroup(this);
-        RadioButton ub = new RadioButton(this); ub.setText("Ubiquiti"); ub.setTextSize(16); ub.setId(1); ub.setChecked(true); br.addView(ub);
-        RadioButton mk = new RadioButton(this); mk.setText("MikroTik"); mk.setTextSize(16); mk.setId(2); br.addView(mk);
+        option(br, "Ubiquiti", 1, !"mikrotik".equals(kitBrand));
+        option(br, "MikroTik", 2, "mikrotik".equals(kitBrand));
         box.addView(br);
         final TextView msg = para("");
         if (err != null) error(msg, err);
@@ -515,13 +748,13 @@ public class TechActivity extends Activity implements LocationListener {
             if (client.optString("first_name").isEmpty() || client.optString("last_name").isEmpty()) { error(msg, "Faltan nombres y apellidos"); return; }
             if (client.optString("cedula").length() < 5) { error(msg, "Revisa la cédula"); return; }
             if (client.optString("phone").replaceAll("[^0-9]", "").length() < 7) { error(msg, "Revisa el celular"); return; }
+            if (!client.optString("email").matches("[^@\\s]+@[^@\\s]+\\.[A-Za-z]{2,}")) { error(msg, "Escribe un correo válido (ej. nombre@gmail.com)"); return; }
             if (client.optString("address").isEmpty()) { error(msg, "Falta la dirección (sirve si hay que recoger el equipo)"); return; }
             final int sel = rg.getCheckedRadioButtonId();
             if (sel == -1) { error(msg, "Escoge el plan"); return; }
             final String brandSel = br.getCheckedRadioButtonId() == 2 ? "mikrotik" : "ubiquiti";
-            go[0].setEnabled(false);
-            msg.setTextColor(Color.DKGRAY);
-            msg.setText("Creando… (hasta 1 minuto)");
+            planId = sel; kitBrand = brandSel;
+            busy("Creando el kit");
             bg(() -> {
                 try {
                     JSONObject b = new JSONObject().put("client", client).put("plan_id", sel).put("brand", brandSel);
@@ -529,8 +762,8 @@ public class TechActivity extends Activity implements LocationListener {
                     final JSONObject r = Net.tech("POST", "/kits", b, token, 120000);
                     ui.post(() -> kitDone(r));
                 } catch (Exception e) {
-                    final String m = e.getMessage();
-                    ui.post(() -> { go[0].setEnabled(true); error(msg, m != null ? m : "No se pudo crear el kit"); });
+                    final String m = msgOf(e);
+                    ui.post(() -> kitForm(m));
                 }
             });
         });
@@ -547,12 +780,16 @@ public class TechActivity extends Activity implements LocationListener {
     }
 
     private void kitDone(final JSONObject r) {
-        screen(0, r.optBoolean("ok") ? "Kit creado ✅" : "Kit creado");
-        para("Código del kit para " + r.optString("client") + ":");
-        TextView c = text(r.optString("code"), 34, true, DARK);
+        screen(0, r.optBoolean("ok") ? "Kit creado ✅" : "Kit creado", "Para " + r.optString("client"));
+        cardOpen();
+        TextView cl = para("Código del kit");
+        cl.setGravity(Gravity.CENTER);
+        TextView c = text(r.optString("code"), 36, true, BLUE);
         c.setGravity(Gravity.CENTER);
         c.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        c.setLetterSpacing(0.15f);
         c.setTextIsSelectable(true);
+        cardClose();
         para(r.optBoolean("ok") ? "Entrégale la antena y mándale este código. Cuando instale y conecte, te llega el aviso."
                 : "El código ya sirve, pero el administrador debe revisar algo del registro (ref. " + r.optString("ref") + ").");
         final String text = kitText(r);
@@ -584,11 +821,12 @@ public class TechActivity extends Activity implements LocationListener {
                     for (int i = 0; i < arr.length(); i++) {
                         JSONObject k = arr.optJSONObject(i);
                         String st = k.optString("status");
-                        String label = "done".equals(st) ? "✅ Instalado"
-                                : "installing".equals(st) ? "🔧 Instalando" + (k.isNull("step") ? "" : " (" + stepName(k.optString("step")) + ")")
-                                : "assigned".equals(st) ? "📦 Entregado, sin instalar" : "🕓 Sin activar";
+                        String label = "done".equals(st) ? "✓ Instalado"
+                                : "installing".equals(st) ? "Instalando" + (k.isNull("step") ? "" : " · " + stepName(k.optString("step")))
+                                : "assigned".equals(st) ? "Entregado" : "Sin activar";
+                        int col = "done".equals(st) ? GREEN : "installing".equals(st) ? BLUE : "assigned".equals(st) ? AMBER : MUTED;
                         StringBuilder sb = new StringBuilder();
-                        sb.append(k.optString("client", "Sin cliente")).append("  ·  ").append(k.optString("code")).append("\n").append(label);
+                        sb.append("Código ").append(k.optString("code"));
                         if (!k.isNull("sector")) sb.append("\nSector ").append(k.optString("sector"));
                         if (!k.isNull("signal")) sb.append("  ·  Señal ").append(k.optInt("signal")).append(" dBm");
                         if ("done".equals(st)) sb.append(k.optBoolean("located") ? "  ·  📍 con ubicación" : "  ·  ⚠️ sin ubicación");
@@ -596,10 +834,7 @@ public class TechActivity extends Activity implements LocationListener {
                         String when = "done".equals(st) ? k.optString("done_at") : k.optString("created_at");
                         if (when.length() >= 16) sb.append("  ·  ").append(when.replace('T', ' ').substring(0, 16));
                         if (k.optBoolean("issue")) sb.append("\n⚠️ El administrador debe revisar el registro");
-                        TextView t = new TextView(this);
-                        t.setText(sb.toString());
-                        t.setTextSize(14); t.setTextColor(Color.DKGRAY); t.setPadding(0, dp(8), 0, dp(8));
-                        items.addView(t);
+                        itemCard(items, k.optString("client", "Sin cliente"), sb.toString(), label, col);
                     }
                 });
             } catch (Exception e) {
@@ -976,25 +1211,27 @@ public class TechActivity extends Activity implements LocationListener {
     }
 
     // ── 4. Registrar ──
-    private void confirmScreen() {
+    private void confirmScreen() { confirmScreen(null); }
+
+    private void confirmScreen(String err) {
         screen(4, "Revisa y registra");
-        para("👤 " + client.optString("first_name") + " " + client.optString("last_name") + "  ·  CC " + client.optString("cedula"));
-        para("📱 " + client.optString("phone") + (client.optString("email").isEmpty() ? "" : "  ·  " + client.optString("email")));
-        para("🏠 " + client.optString("address") + (client.optString("city").isEmpty() ? "" : ", " + client.optString("city")));
-        para("📶 " + planName);
-        para("📷 " + photos.size() + " foto" + (photos.size() == 1 ? "" : "s"));
-        para(antenna != null ? "📡 " + (macs.isEmpty() ? "MAC sin leer" : macs.get(0)) + (signal != null ? "  ·  " + signal + " dBm" : "") + (sectorName != null ? "  ·  " + sectorName : "")
-                : "📡 Sin leer la antena: se usa solo la foto de la MAC");
-        para(here != null ? gpsText() : "📍 Sin GPS");
-        final TextView msg = para("");
-        final Button go = button("Registrar cliente", true, null);
-        go.setOnClickListener(v -> { go.setEnabled(false); submit(msg, go); });
+        cardOpen();
+        row("👤", "Cliente", client.optString("first_name") + " " + client.optString("last_name") + "\nCC " + client.optString("cedula"));
+        row("📱", "Contacto", client.optString("phone") + (client.optString("email").isEmpty() ? "" : "\n" + client.optString("email")));
+        row("🏠", "Dirección", client.optString("address") + (client.optString("city").isEmpty() ? "" : ", " + client.optString("city")));
+        row("📶", "Plan", planName);
+        row("📷", "Fotos", photos.size() + " foto" + (photos.size() == 1 ? "" : "s"));
+        row("📡", "Antena", antenna != null ? (macs.isEmpty() ? "MAC sin leer" : macs.get(0)) + (signal != null ? "  ·  " + signal + " dBm" : "") + (sectorName != null ? "\nSector " + sectorName : "")
+                : "Sin leer: se usa la foto de la MAC");
+        row("📍", "Ubicación", here != null ? String.format(Locale.ROOT, "%.5f, %.5f (±%.0f m)", here.getLatitude(), here.getLongitude(), here.getAccuracy()) : "Sin GPS");
+        cardClose();
+        if (err != null) banner("⚠️ " + err, RED, Color.parseColor("#fde8e7"));
+        button("Registrar cliente", true, v -> submit());
         button("Corregir datos", false, v -> form(null));
     }
 
-    private void submit(final TextView msg, final Button go) {
-        msg.setTextColor(Color.DKGRAY);
-        msg.setText("Registrando… (hasta 2 minutos)");
+    private void submit() {
+        busy("Registrando cliente");
         bg(() -> {
             try {
                 if (here != null) { client.put("lat", here.getLatitude()); client.put("lng", here.getLongitude()); }
@@ -1013,7 +1250,7 @@ public class TechActivity extends Activity implements LocationListener {
                 ui.post(() -> result(r));
             } catch (Exception e) {
                 final String m = msgOf(e);
-                ui.post(() -> { error(msg, m); go.setEnabled(true); });
+                ui.post(() -> confirmScreen(m));
             }
         });
     }
@@ -1032,33 +1269,33 @@ public class TechActivity extends Activity implements LocationListener {
             if (antenna != null) writePppoe(); else verify();
             return;
         }
-        screen(0, "No se pudo terminar el registro");
-        para("Los datos y las fotos quedaron guardados y el administrador ya recibió el aviso.");
-        TextView rt = para("Código: " + ref);
-        rt.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        final TextView msg = para("");
-        button("Reintentar", true, v -> retry(msg));
+        failed(null);
+    }
+
+    private void failed(String err) {
+        screen(0, "No se pudo terminar el registro", "Código " + ref);
+        banner("Los datos y las fotos quedaron guardados y el administrador ya recibió el aviso.", AMBER, Color.parseColor("#fff4de"));
+        if (err != null) banner("⚠️ " + err, RED, Color.parseColor("#fde8e7"));
+        button("Reintentar", true, v -> retry());
         shareButtons();
         button("Ir al inicio", false, v -> home());
     }
 
-    private void retry(final TextView msg) {
-        msg.setTextColor(Color.DKGRAY); msg.setText("Reintentando…");
+    private void retry() {
+        busy("Reintentando el registro");
         bg(() -> {
             try {
                 final JSONObject r = Net.tech("POST", "/registrations/" + regId + "/retry", new JSONObject(), token, 180000);
                 ui.post(() -> result(r));
             } catch (Exception e) {
                 final String m = msgOf(e);
-                ui.post(() -> error(msg, m));
+                ui.post(() -> failed(m));
             }
         });
     }
 
     private void writePppoe() {
-        screen(0, "Comprobando conexión…");
-        add(new Draw.Scan(this));
-        para("Configurando la antena…");
+        busy("Configurando la antena", new String[]{"Escribiendo el usuario de internet en la antena…", "Guardando la configuración…"});
         bg(() -> {
             try {
                 try { antenna.configure(null, null, pppUser, pppPass); }
@@ -1104,10 +1341,10 @@ public class TechActivity extends Activity implements LocationListener {
     }
 
     private void doneScreen() {
-        screen(0, "¡Cliente conectado! 🎉");
+        screen(0, "¡Cliente conectado! 🎉", "Código " + ref);
         add(new Draw.Done(this));
-        para(client.optString("first_name") + " " + client.optString("last_name") + " ya tiene internet con " + planName + ".");
-        para("Código: " + ref);
+        banner("✅ " + client.optString("first_name") + " " + client.optString("last_name") + " ya tiene internet con " + planName + ".",
+                GREEN, Color.parseColor("#e4f4e8"));
         shareButtons();
         button("Registrar otro cliente", true, v -> { resetDraft(); form(null); });
         button("Ir al inicio", false, v -> home());
@@ -1225,10 +1462,9 @@ public class TechActivity extends Activity implements LocationListener {
         JSONArray ms = me.optJSONArray("payment_methods");
         for (int i = 0; ms != null && i < ms.length(); i++) {
             JSONObject m = ms.optJSONObject(i);
-            RadioButton rb = new RadioButton(this);
-            rb.setText(m.optString("name")); rb.setTextSize(16); rb.setTag(m.optString("id")); rb.setId(View.generateViewId());
-            rg.addView(rb);
-            if (i == 0 || m.optString("name").toLowerCase(Locale.ROOT).contains("efectivo")) rb.setChecked(true);
+            RadioButton rb = option(rg, m.optString("name"), View.generateViewId(),
+                    i == 0 || m.optString("name").toLowerCase(Locale.ROOT).contains("efectivo"));
+            rb.setTag(m.optString("id"));
         }
         box.addView(rg);
         final TextView msg = para(err == null ? "" : err);
@@ -1248,7 +1484,7 @@ public class TechActivity extends Activity implements LocationListener {
                     .setTitle(owe <= 0 ? "¿Pago adelantado?" : "¿Registrar el pago?")
                     .setMessage(money(fv) + " en " + mname + "\n" + c.optString("name") + extra + "\n\nEntra de una vez al sistema.")
                     .setPositiveButton(owe <= 0 ? "Sí, pago adelantado" : "Sí, registrar", (dlg, w) -> {
-                        go.setEnabled(false); msg.setTextColor(Color.DKGRAY); msg.setText("Registrando…");
+                        busy("Registrando pago");
                         bg(() -> {
                             try {
                                 JSONObject b = new JSONObject().put("client_id", c.optInt("id")).put("amount", fv).put("method_id", mid);
@@ -1257,7 +1493,7 @@ public class TechActivity extends Activity implements LocationListener {
                             } catch (Exception e) {
                                 if (payDenied(e)) return;
                                 final String m = msgOf(e);
-                                ui.post(() -> { go.setEnabled(true); error(msg, m); });
+                                ui.post(() -> payForm(c, m));
                             }
                         });
                     })
