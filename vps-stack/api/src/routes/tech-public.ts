@@ -22,15 +22,18 @@ const num = (x: unknown) => (x === null || x === undefined || x === '' || !Numbe
 const normMac = (m: unknown) => String(m || '').toUpperCase().replace(/[^0-9A-F]/g, '');
 const prettyMac = (m: string) => (m.length === 12 ? m.match(/../g)!.join(':') : m);
 
-// Freno simple a intentos de clave
+// Freno a intentos de clave: 10 por IP+usuario y 30 por usuario (aunque cambien de IP) cada 15 min
 const tries = new Map<string, { n: number; at: number }>();
-function tooMany(key: string): boolean {
+function tooMany(key: string, max: number): boolean {
   const now = Date.now();
+  if (tries.size > 5000) for (const [k, v] of tries) if (now - v.at > 15 * 60_000) tries.delete(k);
   const t = tries.get(key);
   if (!t || now - t.at > 15 * 60_000) { tries.set(key, { n: 1, at: now }); return false; }
   t.n++;
-  return t.n > 10;
+  return t.n > max;
 }
+// Hash de relleno: el login tarda lo mismo exista o no el usuario
+const DUMMY_HASH = bcrypt.hashSync('omnisync-relleno', 10);
 
 interface TechReq extends Request { tech?: any }
 
@@ -53,11 +56,12 @@ techPublicRouter.post('/login', async (req: Request, res: Response) => {
   try {
     const username = str(req.body?.username, 40).toLowerCase();
     const password = String(req.body?.password || '');
-    const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0];
-    if (tooMany(`${ip}|${username}`)) return res.status(429).json({ error: 'Demasiados intentos. Espera 15 minutos.' });
+    const ip = String(req.headers['x-real-ip'] || req.socket.remoteAddress || '').trim();
+    if (tooMany(`${ip}|${username}`, 10) || tooMany(`u|${username}`, 30)) return res.status(429).json({ error: 'Demasiados intentos. Espera 15 minutos.' });
     const { rows } = await pool.query(`SELECT * FROM tech_installers WHERE lower(username) = $1`, [username]);
     const t = rows[0];
-    if (!t || !(await bcrypt.compare(password, t.pass_hash))) return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
+    const okPass = await bcrypt.compare(password, t?.pass_hash || DUMMY_HASH);
+    if (!t || !okPass) return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
     if (!t.active) return res.status(403).json({ error: 'Tu usuario está desactivado' });
     await pool.query(`UPDATE tech_installers SET last_login_at = now() WHERE id = $1`, [t.id]);
     const token = jwt.sign({ tid: t.id, typ: 'tech' }, SECRET(), { expiresIn: '30d' });

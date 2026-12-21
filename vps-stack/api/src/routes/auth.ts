@@ -13,8 +13,9 @@ type Attempt = { count: number; first: number; lockedUntil?: number };
 const attempts = new Map<string, Attempt>();
 
 function clientIp(req: Request) {
-  const fwd = (req.headers['x-forwarded-for'] as string) || '';
-  return fwd.split(',')[0].trim() || req.ip || 'unknown';
+  // X-Real-IP lo pone nuestro nginx con la IP real; X-Forwarded-For lo puede inventar el cliente
+  const real = String(req.headers['x-real-ip'] || '').trim();
+  return real || req.socket.remoteAddress || req.ip || 'unknown';
 }
 function bruteKey(req: Request, email: string) {
   return `${clientIp(req)}|${(email || '').toLowerCase()}`;

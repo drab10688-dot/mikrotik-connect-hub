@@ -326,6 +326,24 @@ techsRouter.post('/registrations/:id/retry', async (req: AuthRequest, res: Respo
   } catch (e) { fail(res, e); }
 });
 
+// Borra solo el registro de Omnisync (y sus fotos). No toca CRM, User Manager
+// ni UISP. Si vino de un kit que no se ha instalado, el kit queda anulado.
+techsRouter.delete('/registrations/:id', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    if (!/^[0-9a-f-]{36}$/i.test(req.params.id)) return res.status(400).json({ error: 'Registro inválido' });
+    const { rows } = await pool.query(
+      `DELETE FROM tech_registrations WHERE id = $1 AND tenant_id = $2 RETURNING kit_id`, [req.params.id, t]);
+    if (!rows[0]) return res.status(404).json({ error: 'Registro no encontrado' });
+    if (rows[0].kit_id) {
+      await pool.query(
+        `UPDATE install_kits SET reg_id = NULL, status = CASE WHEN status = 'done' THEN status ELSE 'cancelled' END
+          WHERE id = $1 AND tenant_id = $2`, [rows[0].kit_id, t]);
+    }
+    res.json({ data: { ok: true, kit_cancelled: !!rows[0].kit_id } });
+  } catch (e) { fail(res, e); }
+});
+
 techsRouter.get('/payments/list', async (req: AuthRequest, res: Response) => {
   const t = tenantOf(req, res); if (!t) return;
   try {

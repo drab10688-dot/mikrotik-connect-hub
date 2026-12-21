@@ -325,8 +325,27 @@ public class TechActivity extends Activity implements LocationListener {
         e.setBackground(g);
         e.setOnFocusChangeListener((v, f) -> g.setStroke(dp(f ? 2 : 1), f ? BLUE : LINE));
         if (value != null) e.setText(value);
-        box.addView(e, mw(0));
-        return e;
+        boolean secret = (type & InputType.TYPE_MASK_VARIATION) == InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        if (!secret) { box.addView(e, mw(0)); return e; }
+        // Contraseña: oculta (setSingleLine quita el enmascarado, se pone después) y un ojo para verla
+        final EditText pe = e;
+        pe.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+        pe.setPadding(dp(14), dp(13), dp(52), dp(13));
+        android.widget.FrameLayout fr = new android.widget.FrameLayout(this);
+        fr.addView(pe, new android.widget.FrameLayout.LayoutParams(-1, -2));
+        final TextView eye = new TextView(this);
+        eye.setText("👁"); eye.setTextSize(20); eye.setGravity(Gravity.CENTER); eye.setAlpha(0.45f);
+        eye.setContentDescription("Mostrar contraseña");
+        eye.setOnClickListener(v -> {
+            boolean hidden = pe.getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod;
+            pe.setTransformationMethod(hidden ? null : android.text.method.PasswordTransformationMethod.getInstance());
+            eye.setAlpha(hidden ? 1f : 0.45f);
+            eye.setContentDescription(hidden ? "Ocultar contraseña" : "Mostrar contraseña");
+            pe.setSelection(pe.getText().length());
+        });
+        fr.addView(eye, new android.widget.FrameLayout.LayoutParams(dp(48), -1, Gravity.END | Gravity.CENTER_VERTICAL));
+        box.addView(fr, mw(0));
+        return pe;
     }
 
     private void screen(int step, String t) { screen(step, t, null); }

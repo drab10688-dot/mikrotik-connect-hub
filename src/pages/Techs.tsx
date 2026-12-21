@@ -519,11 +519,16 @@ function RegistrationsCard() {
     onSuccess: (d: any) => { d?.error ? toast.error(`Sigue faltando: ${d.error}`) : toast.success("Registro completo"); qc.invalidateQueries({ queryKey: ["tech-regs"] }); },
     onError: (e: any) => toast.error(e?.message || "No se pudo reintentar"),
   });
+  const delReg = useMutation({
+    mutationFn: (id: string) => techsApi.removeRegistration(id),
+    onSuccess: (d: any) => { toast.success(d?.kit_cancelled ? "Registro borrado y kit anulado" : "Registro borrado"); qc.invalidateQueries({ queryKey: ["tech-regs"] }); },
+    onError: (e: any) => toast.error(e?.message || "No se pudo borrar"),
+  });
   return (
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-lg"><ClipboardList className="h-5 w-5 text-primary" /> Registros de los técnicos</CardTitle>
-        <CardDescription>Cada cliente registrado desde la app: qué se creó y qué falta. Si algo falló, toca Reintentar.</CardDescription>
+        <CardDescription>Cada cliente registrado desde la app: qué se creó y qué falta. Si algo falló, toca Reintentar; las pruebas se quitan con la papelera.</CardDescription>
       </CardHeader>
       <CardContent className="space-y-2">
         {isLoading && <p className="text-sm text-muted-foreground">Cargando…</p>}
@@ -539,11 +544,19 @@ function RegistrationsCard() {
                   <span className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${st.cls}`}>{st.label}</span>
                   <span className="font-mono text-xs text-muted-foreground">{r.ref}</span>
                 </div>
-                {missing.length > 0 && (
-                  <Button size="sm" variant="outline" onClick={() => retry.mutate(r.id)} disabled={retry.isPending}>
-                    {retry.isPending && retry.variables === r.id ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RotateCw className="mr-1.5 h-4 w-4" />} Reintentar
+                <div className="flex items-center gap-1">
+                  {missing.length > 0 && (
+                    <Button size="sm" variant="outline" onClick={() => retry.mutate(r.id)} disabled={retry.isPending}>
+                      {retry.isPending && retry.variables === r.id ? <Loader2 className="mr-1.5 h-4 w-4 animate-spin" /> : <RotateCw className="mr-1.5 h-4 w-4" />} Reintentar
+                    </Button>
+                  )}
+                  <Button size="icon" variant="ghost" className="h-8 w-8 text-destructive" title="Borrar registro" disabled={delReg.isPending}
+                    onClick={() => {
+                      if (window.confirm(`¿Borrar el registro ${r.ref} de ${r.client?.first_name ?? ""} ${r.client?.last_name ?? ""}?\n\nSolo se quita de Omnisync (con sus fotos). El cliente del CRM, el usuario del User Manager y la antena en UISP NO se borran: hazlo allá si era una prueba.`)) delReg.mutate(r.id);
+                    }}>
+                    {delReg.isPending && delReg.variables === r.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
                   </Button>
-                )}
+                </div>
               </div>
               <div className="text-xs text-muted-foreground">
                 {new Date(r.created_at).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" })} · {r.tech_name} · {r.plan_name}
