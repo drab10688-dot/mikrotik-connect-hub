@@ -13,7 +13,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Package, Pencil, Plus, Printer, RotateCcw, Save, Trash2, Ban, Clock, Copy, Crosshair, MessageCircle, Search } from "lucide-react";
+import { Package, Pencil, Plus, Printer, RotateCcw, Save, Trash2, Ban, CalendarPlus, Clock, Copy, Crosshair, MessageCircle, Search } from "lucide-react";
 
 const fmt = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" }) : "—";
@@ -246,6 +246,11 @@ function KitsTab({ ispName }: { ispName: string }) {
     mutationFn: (id: string) => installApi.deleteKit(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["install-kits"] }),
   });
+  const extend = useMutation({
+    mutationFn: (id: string) => installApi.extendKit(id),
+    onSuccess: () => { toast.success("Kit reactivado por 30 días más"); qc.invalidateQueries({ queryKey: ["install-kits"] }); },
+    onError: (e: any) => toast.error(e?.message || "No se pudo reactivar"),
+  });
   const toggle = (id: string) => { const s = new Set(sel); s.has(id) ? s.delete(id) : s.add(id); setSel(s); };
   const chosen = kits.filter((k: any) => sel.has(k.id));
 
@@ -273,6 +278,10 @@ function KitsTab({ ispName }: { ispName: string }) {
                     <input type="checkbox" checked={sel.has(k.id)} onChange={() => toggle(k.id)} />
                     <span className="font-mono font-bold">{k.code}</span>
                     <Badge className={st.cls}>{st.label}</Badge>
+                    {k.expired && <Badge className="bg-red-600" title="El código ya no entrega los datos de la antena. Reactívalo para usarlo.">Vencido</Badge>}
+                    {!k.expired && k.expires_at && k.status !== "done" && k.status !== "cancelled" && (
+                      <span className="text-xs text-muted-foreground">vence {fmt(k.expires_at)}</span>
+                    )}
                     <span className="text-muted-foreground">{k.brand === "mikrotik" ? "MikroTik" : "Ubiquiti"} {k.model || ""}</span>
                     {k.pppoe_user && <span>· {k.client_name || ""} <span className="text-muted-foreground">({k.pppoe_user})</span></span>}
                     {k.tech_name ? <span className="text-muted-foreground">· {k.tech_name}</span> : <Badge className="bg-red-600">Sin técnico</Badge>}
@@ -291,6 +300,10 @@ function KitsTab({ ispName }: { ispName: string }) {
                     <Button size="icon" variant="ghost" title="Editar" onClick={() => setEdit(k)}><Pencil className="h-4 w-4" /></Button>
                     {(k.status === "done" || k.status === "cancelled") && (
                       <Button size="icon" variant="ghost" title="Reabrir" onClick={() => status.mutate({ id: k.id, to: k.pppoe_user ? "assigned" : "ready" })}><RotateCcw className="h-4 w-4" /></Button>
+                    )}
+                    {k.status !== "cancelled" && k.status !== "done" && (
+                      <Button size="icon" variant="ghost" title={k.expired ? "Reactivar 30 días" : "Dar 30 días más"} disabled={extend.isPending}
+                        className={k.expired ? "text-red-600" : ""} onClick={() => extend.mutate(k.id)}><CalendarPlus className="h-4 w-4" /></Button>
                     )}
                     {k.status !== "cancelled" && k.status !== "done" && (
                       <Button size="icon" variant="ghost" title="Cancelar" onClick={() => status.mutate({ id: k.id, to: "cancelled" })}><Ban className="h-4 w-4" /></Button>

@@ -926,6 +926,8 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
     `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS reg_id UUID`,
     `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS tech_id UUID`,
     `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS require_gps BOOLEAN NOT NULL DEFAULT false`,
+    // Un kit sin instalar vence a los 30 días: deja de entregar los datos de la antena y el PPPoE
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ DEFAULT (now() + interval '30 days')`,
     // Códigos de 6 números para que un cliente con servicio alinee su antena
     `CREATE TABLE IF NOT EXISTS install_align_codes (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

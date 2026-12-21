@@ -504,6 +504,7 @@ export const installApi = {
   createKit: async (d: any) => unwrapData<any>(await apiPost<any>('/install/kits', d)),
   updateKit: async (id: string, d: any) => unwrapData<any>(await apiPut<any>(`/install/kits/${id}`, d)),
   kitStatus: async (id: string, status: string) => unwrapData<any>(await apiPost<any>(`/install/kits/${id}/status`, { status })),
+  extendKit: async (id: string) => unwrapData<any>(await apiPost<any>(`/install/kits/${id}/extend`, {})),
   deleteKit: async (id: string) => unwrapData<any>(await apiDelete<any>(`/install/kits/${id}`)),
   createClientKit: async (d: any) => unwrapData<any>(await apiPost<any>('/install/kits/with-client', d)),
   alignCodes: async () => unwrapArray<any>(await apiGet<any>('/install/align')),

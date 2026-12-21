@@ -24,6 +24,9 @@ export const installPublicRouter = Router();
 
 const KIND_BY_BRAND: Record<string, string> = { ubiquiti: 'airmax', mikrotik: 'mikrotik' };
 const OPEN_STATUSES = ['assigned', 'installing'];
+const KIT_DAYS = 30;
+/** Kit sin terminar cuyo plazo ya pasó. */
+const isExpired = (k: any) => !['done', 'cancelled'].includes(k.status) && !!k.expires_at && new Date(k.expires_at).getTime() < Date.now();
 
 const scopeAll = (req: AuthRequest) => req.userRole === 'super_admin' && !req.tenantId;
 const tenantOf = (req: AuthRequest) => req.tenantId || null;
@@ -175,7 +178,7 @@ installRouter.get('/kits', async (req: AuthRequest, res: Response) => {
     const { rows } = await pool.query(
       `SELECT k.id, k.code, k.brand, k.model, k.mac, k.antenna_ip, k.pppoe_user, (k.pppoe_pass_enc IS NOT NULL) AS pppoe_pass_set,
               k.client_name, k.client_phone, k.notes, k.status, k.created_at, k.assigned_at, k.started_at, k.done_at, k.progress, k.result,
-              k.reg_id, k.tech_id, t.name AS tech_name, r.ref AS reg_ref, r.status AS reg_status, r.last_error AS reg_error, r.plan_name AS reg_plan, r.tech_name AS reg_tech
+              k.reg_id, k.tech_id, k.expires_at, (k.status NOT IN ('done','cancelled') AND k.expires_at < now()) AS expired, t.name AS tech_name, r.ref AS reg_ref, r.status AS reg_status, r.last_error AS reg_error, r.plan_name AS reg_plan, r.tech_name AS reg_tech
          FROM install_kits k LEFT JOIN tech_registrations r ON r.id = k.reg_id LEFT JOIN tech_installers t ON t.id = k.tech_id
         WHERE ($1 OR k.tenant_id IS NOT DISTINCT FROM $2) ORDER BY k.created_at DESC LIMIT 300`,
       [scopeAll(req), tenantOf(req)]);
@@ -257,11 +260,24 @@ installRouter.post('/kits/:id/status', async (req: AuthRequest, res: Response) =
     if (!['assigned', 'cancelled', 'ready'].includes(to)) return res.status(400).json({ error: 'Estado no válido' });
     const { rowCount } = await pool.query(
       `UPDATE install_kits SET status=$3, done_at = CASE WHEN $3 = 'cancelled' THEN done_at ELSE NULL END,
-         started_at = CASE WHEN $3 = 'cancelled' THEN started_at ELSE NULL END
+         started_at = CASE WHEN $3 = 'cancelled' THEN started_at ELSE NULL END,
+         expires_at = CASE WHEN $3 = 'cancelled' THEN expires_at ELSE now() + interval '${KIT_DAYS} days' END
        WHERE id=$1 AND ($2::boolean OR tenant_id IS NOT DISTINCT FROM $4) AND ($3 <> 'assigned' OR pppoe_user IS NOT NULL)`,
       [req.params.id, scopeAll(req), to, tenantOf(req)]);
     if (!rowCount) return res.status(400).json({ error: 'No se pudo cambiar (¿falta el usuario PPPoE?)' });
     res.json({ data: { ok: true } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+/** Reactivar un kit vencido (o dar más plazo): 30 días más desde hoy. */
+installRouter.post('/kits/:id/extend', async (req: AuthRequest, res: Response) => {
+  try {
+    const { rows } = await pool.query(
+      `UPDATE install_kits SET expires_at = now() + interval '${KIT_DAYS} days'
+        WHERE id=$1 AND ($2 OR tenant_id IS NOT DISTINCT FROM $3) AND status NOT IN ('done','cancelled') RETURNING expires_at`,
+      [req.params.id, scopeAll(req), tenantOf(req)]);
+    if (!rows[0]) return res.status(400).json({ error: 'Ese kit ya se instaló o está anulado' });
+    res.json({ data: { ok: true, expires_at: rows[0].expires_at } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
@@ -397,7 +413,7 @@ installPublicRouter.get('/:code/info', async (req: Request, res: Response) => {
     if (tooMany(clientIp(req))) return res.status(429).json({ error: 'Demasiados intentos. Espera un minuto.' });
     const kit = await kitByCode(cleanCode(req.params.code));
     if (!kit || kit.status === 'cancelled') return res.status(404).json({ error: 'Código no válido' });
-    res.json({ data: { code: kit.code, status: kit.status, isp: await ispOf(kit.tenant_id) } });
+    res.json({ data: { code: kit.code, status: isExpired(kit) ? 'expired' : kit.status, isp: await ispOf(kit.tenant_id) } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
@@ -410,6 +426,9 @@ installPublicRouter.get('/:code', async (req: Request, res: Response) => {
     const s = await settingsRow(kit.tenant_id);
     const base = { code: kit.code, status: kit.status, brand: kit.brand, model: kit.model || '', client: firstName(kit.client_name), isp, support_phone: s?.support_phone || null };
     if (kit.status === 'done') return res.json({ data: { ...base, done: true } });
+    if (isExpired(kit)) {
+      return res.status(410).json({ error: 'Este código venció. Comunícate con tu proveedor para que lo reactive.', data: { ...base, status: 'expired' } });
+    }
     if (!OPEN_STATUSES.includes(kit.status)) {
       return res.status(409).json({ error: 'Este kit todavía no está activado. Comunícate con tu proveedor.', data: base });
     }

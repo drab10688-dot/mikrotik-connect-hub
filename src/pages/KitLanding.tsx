@@ -36,6 +36,8 @@ export default function KitLanding() {
         <h1 className="text-2xl font-bold text-slate-800">Instala tu internet</h1>
         {error ? (
           <p className="text-red-600">{error}. Revisa el código de la etiqueta o comunícate con tu proveedor.</p>
+        ) : info?.status === "expired" ? (
+          <p className="text-amber-700">Este código venció. Comunícate con {isp} para que lo reactive.</p>
         ) : info?.status === "done" ? (
           <p className="text-green-700">Esta antena ya quedó instalada. ¡Disfruta tu internet!</p>
         ) : (
