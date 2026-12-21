@@ -45,6 +45,7 @@ interface Antenna {
     final class Identity {
         String pppoeUser;
         String model;     // modelo de la antena (si la antena lo dice)
+        String wifiMac;   // la del radio (por ahí sale el PPPoE); va de primera en macs
         final List<String> macs = new ArrayList<>();
     }
 

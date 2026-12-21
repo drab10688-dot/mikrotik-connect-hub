@@ -49,9 +49,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * App "Omnisync Técnico": el técnico entra con su usuario, llena los datos del
- * cliente, toma las fotos (MAC obligatoria), lee la antena (MAC, modelo, señal),
- * la enlaza a un sector y registra. Omnisync crea el usuario PPPoE en el User
+ * App "Omnisync Técnico": el técnico entra con su usuario, lee la MAC del WiFi
+ * de la antena (o toma su foto), la enlaza y alinea, llena los datos del cliente y registra. Omnisync crea el usuario PPPoE en el User
  * Manager, el cliente y el servicio en el CRM y la antena en UISP; la app
  * escribe el PPPoE en la antena y comprueba que conecte.
  */
@@ -65,10 +64,10 @@ public class TechActivity extends Activity implements LocationListener {
     private static final int BG = Color.parseColor("#eef3f6");
     private static final int LINE = Color.parseColor("#d5dee6");
     private static final int MUTED = Color.parseColor("#5b6b7a");
-    private static final String[] STEP_NAMES = {"Datos del cliente", "Fotos", "Antena", "Registrar"};
+    private static final String[] STEP_NAMES = {"Antena", "Datos del cliente", "Registrar"};
     private static final int REQ_CAMERA = 10, REQ_GALLERY = 20;
     private static final String[] KINDS = {"mac", "cedula", "recibo"};
-    private static final String[] KIND_LABEL = {"Etiqueta con la MAC (obligatoria)", "Cédula (opcional)", "Recibo de energía (opcional)"};
+    private static final String[] KIND_LABEL = {"Etiqueta con la MAC", "Cédula (opcional)", "Recibo de energía (opcional)"};
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private LinearLayout box, root;
@@ -85,7 +84,9 @@ public class TechActivity extends Activity implements LocationListener {
     private final Map<String, String> photos = new HashMap<>();
     private String pendingKind;
     private Antenna antenna;
-    private String brand, model, sectorName;
+    private JSONObject antCfg;   // con qué IP y acceso entró: para reconectar si el WiFi del celular cambió
+    private String brand, model, sectorName, wifiMac;
+    private boolean macAuto;   // la imagen de la MAC es la ficha que arma la app, no una foto
     private final List<String> macs = new ArrayList<>();
     private volatile Integer signal;
     private volatile boolean linked;
@@ -385,8 +386,8 @@ public class TechActivity extends Activity implements LocationListener {
         hp.bottomMargin = dp(8);
         box.addView(head, hp);
         if (step > 0) {
-            box.addView(new Draw.Steps(this, 4, step));
-            TextView s = text("Paso " + step + " de 4 · " + STEP_NAMES[step - 1], 13, true, BLUE);
+            box.addView(new Draw.Steps(this, 3, step));
+            TextView s = text("Paso " + step + " de 3 · " + STEP_NAMES[step - 1], 13, true, BLUE);
             s.setGravity(Gravity.CENTER);
         }
     }
@@ -422,8 +423,8 @@ public class TechActivity extends Activity implements LocationListener {
         prefs = getSharedPreferences("tech", MODE_PRIVATE);
         locations = (LocationManager) getSystemService(LOCATION_SERVICE);
         techLogo = loadLogo();
-        token = prefs.getString("token", null);
-        if (token == null) login(null); else loadMe();
+        token = Safe.get(this, "token");
+        if (token == null) login(null); else { TechSync.schedule(this); loadMe(); }
     }
 
     @Override
@@ -452,7 +453,10 @@ public class TechActivity extends Activity implements LocationListener {
                     JSONObject b = new JSONObject().put("username", u).put("password", p);
                     JSONObject r = Net.tech("POST", "/login", b, null, 20000);
                     token = r.optString("token");
-                    prefs.edit().putString("token", token).putString("user", u).apply();
+                    Safe.clear(this);   // que no quede nada de otro técnico
+                    Safe.put(this, "token", token);
+                    prefs.edit().putString("user", u).apply();
+                    TechSync.schedule(this);
                     ui.post(this::loadMe);
                 } catch (Exception e) {
                     final String m = msgOf(e);
@@ -463,9 +467,21 @@ public class TechActivity extends Activity implements LocationListener {
     }
 
     private void logout() {
-        prefs.edit().remove("token").apply();
+        endSession(null);
+    }
+
+    /** Sale y borra del celular la sesión, los sectores y las claves. */
+    private void endSession(String why) {
+        Safe.clear(this);
+        TechSync.cancel(this);
         token = null; me = null;
-        login(null);
+        login(why);
+    }
+
+    /** Guarda cifrado lo que bajó; si cambió algún sector, lo dice. */
+    private void saveMe(JSONObject r) {
+        final List<String> ch = TechSync.save(this, r);
+        if (!ch.isEmpty()) ui.post(() -> Toasts.show(this, "Sectores actualizados: " + TechSync.text(ch)));
     }
 
     private void loadMe() {
@@ -473,12 +489,12 @@ public class TechActivity extends Activity implements LocationListener {
         bg(() -> {
             try {
                 JSONObject r = Net.tech("GET", "/me", null, token, 30000);
-                prefs.edit().putString("me", r.toString()).apply();
+                saveMe(r);
                 syncLogo(r.isNull("logo_url") ? null : r.optString("logo_url", null));
                 ui.post(() -> { me = r; home(); });
             } catch (Net.ApiError e) {
                 final String m = e.getMessage();
-                ui.post(() -> { if (e.code == 401) { prefs.edit().remove("token").apply(); login(m); } else homeOffline(m); });
+                ui.post(() -> { if (e.code == 401) endSession(m); else homeOffline(m); });
             } catch (Exception e) {
                 final String m = msgOf(e);
                 ui.post(() -> homeOffline(m));
@@ -532,7 +548,7 @@ public class TechActivity extends Activity implements LocationListener {
 
     /** Sin internet: se puede seguir con la última configuración guardada. */
     private void homeOffline(String m) {
-        String saved = prefs.getString("me", null);
+        String saved = Safe.get(this, "me");
         if (saved != null) {
             try { me = new JSONObject(saved); home(); Toasts.show(this, m); return; } catch (Exception ignored) { }
         }
@@ -543,13 +559,18 @@ public class TechActivity extends Activity implements LocationListener {
 
     // ── Inicio ──
     private void home() {
+        if (Build.VERSION.SDK_INT >= 33 && !prefs.getBoolean("asked_notif", false)
+                && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("asked_notif", true).apply();
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 6);
+        }
         screen(0, "Hola, " + me.optString("name").trim().split("\\s+")[0] + " 👋", me.optString("isp"));
         JSONArray miss = me.optJSONArray("missing");
         if (miss != null && miss.length() > 0) {
             // El detalle (User Manager, rangos, planes) es interno: lo ve el admin en el panel.
             banner("⚠️ Tu cuenta todavía no está lista para registrar clientes. Avísale al administrador.", AMBER, Color.parseColor("#fff4de"));
         }
-        LinearLayout hero = tile("📡", "Registrar cliente nuevo", "Datos, fotos, antena y listo", BLUE, true, v -> { resetDraft(); pickOrg(false); });
+        LinearLayout hero = tile("📡", "Registrar cliente nuevo", "Antena, datos y listo", BLUE, true, v -> { resetDraft(); pickOrg(false); });
         box.addView(hero, mw(14));
         // Cuadros de 2 en 2 según los permisos
         List<View> tiles = new ArrayList<>();
@@ -612,13 +633,13 @@ public class TechActivity extends Activity implements LocationListener {
         bg(() -> {
             try {
                 final JSONObject r = Net.tech("GET", "/me", null, token, 20000);
-                prefs.edit().putString("me", r.toString()).apply();
+                saveMe(r);
                 final boolean changed = r.optBoolean("can_payments") != me.optBoolean("can_payments")
                         || r.optBoolean("can_kits") != me.optBoolean("can_kits")
                         || !r.optString("name").equals(me.optString("name"));
                 ui.post(() -> { me = r; if (changed && box.getChildCount() > 0) home(); });
             } catch (Net.ApiError e) {
-                if (e.code == 401) { final String m = e.getMessage(); ui.post(() -> { prefs.edit().remove("token").apply(); login(m); }); }
+                if (e.code == 401) { final String m = e.getMessage(); ui.post(() -> endSession(m)); }
             } catch (Exception ignored) { }
         });
     }
@@ -639,13 +660,13 @@ public class TechActivity extends Activity implements LocationListener {
         } catch (Exception ignored) { }
         planId = -1; planName = ""; photos.clear(); orgId = null; orgPlans = null;
         if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).close();
-        antenna = null; brand = null; model = null; sectorName = null; macs.clear(); signal = null; linked = false;
-        regId = null; ref = null; pppUser = null; pppPass = null; kitBrand = null;
+        antenna = null; antCfg = null; brand = null; model = null; sectorName = null; macs.clear(); signal = null; linked = false;
+        wifiMac = null; macAuto = false; regId = null; ref = null; pppUser = null; pppPass = null; kitBrand = null;
     }
 
     // ── 1. Datos del cliente ──
     private void form(String err) {
-        screen(1, "Datos del cliente");
+        screen(2, "Datos del cliente");
         startLocation();
         section("👤 Cliente");
         cardOpen();
@@ -666,7 +687,7 @@ public class TechActivity extends Activity implements LocationListener {
         gpsLabel = gps;
         final TextView msg = para("");
         if (err != null) error(msg, err);
-        button("Siguiente: fotos", true, v -> {
+        final Runnable keep = () -> {
             try {
                 client.put("first_name", first.getText().toString().trim());
                 client.put("last_name", last.getText().toString().trim());
@@ -676,6 +697,11 @@ public class TechActivity extends Activity implements LocationListener {
                 client.put("address", addr.getText().toString().trim());
                 client.put("city", city.getText().toString().trim());
             } catch (Exception ignored) { }
+            int pick = rg.getCheckedRadioButtonId();
+            if (pick != -1) planId = pick;
+        };
+        button("Siguiente", true, v -> {
+            keep.run();
             if (client.optString("first_name").isEmpty() || client.optString("last_name").isEmpty()) { error(msg, "Faltan nombres y apellidos"); return; }
             if (client.optString("cedula").length() < 5) { error(msg, "Revisa la cédula"); return; }
             if (client.optString("phone").replaceAll("[^0-9]", "").length() < 7) { error(msg, "Revisa el celular"); return; }
@@ -685,9 +711,10 @@ public class TechActivity extends Activity implements LocationListener {
             planId = sel;
             RadioButton rb = rg.findViewById(sel);
             planName = rb != null ? rb.getText().toString() : "";
-            photosScreen();
+            photosScreen(false);
         });
-        button("Cancelar", false, v -> home());
+        button("Volver a la antena", false, v -> { keep.run(); if (antenna != null) antennaInfo(); else antennaScreen(); });
+        button("Cancelar el registro", false, v -> home());
     }
 
     /** Planes de la organización escogida, como tarjetas seleccionables. */
@@ -710,7 +737,7 @@ public class TechActivity extends Activity implements LocationListener {
             JSONObject o = orgs != null && orgs.length() == 1 ? orgs.optJSONObject(0) : null;
             orgId = o != null && !o.isNull("id") ? o.optInt("id") : null;
             orgPlans = o != null ? o.optJSONArray("plans") : null;
-            if (kit) kitForm(null); else form(null);
+            if (kit) kitForm(null); else antennaScreen();
             return;
         }
         screen(0, "¿Para qué empresa?");
@@ -720,7 +747,7 @@ public class TechActivity extends Activity implements LocationListener {
             button(o.optString("name"), true, v -> {
                 orgId = o.isNull("id") ? null : o.optInt("id");
                 orgPlans = o.optJSONArray("plans");
-                if (kit) kitForm(null); else form(null);
+                if (kit) kitForm(null); else antennaScreen();
             });
         }
         button("Cancelar", false, v -> home());
@@ -887,7 +914,7 @@ public class TechActivity extends Activity implements LocationListener {
     @Override
     public void onRequestPermissionsResult(int req, String[] p, int[] r) {
         if (req == 5 && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) listenLocation();
-        else if (gpsLabel != null) gpsLabel.setText("Sin permiso de ubicación: el cliente queda sin GPS.");
+        else if (req == 5 && gpsLabel != null) gpsLabel.setText("Sin permiso de ubicación: el cliente queda sin GPS.");
     }
 
     @SuppressWarnings("MissingPermission")
@@ -911,13 +938,16 @@ public class TechActivity extends Activity implements LocationListener {
     @Override public void onProviderEnabled(String p) { }
     @Override public void onProviderDisabled(String p) { }
 
-    // ── 2. Fotos ──
-    private void photosScreen() {
-        screen(2, "Fotos");
-        para("Toma la foto de la etiqueta de la antena donde se vea la MAC, bien enfocada y con luz. La cédula y el recibo son opcionales.");
-        for (int i = 0; i < KINDS.length; i++) {
+    // ── Fotos: la MAC de primera (con la antena arriba ya no se alcanza); cédula y recibo después de los datos ──
+    private boolean macPhotos = true;
+    private void photosScreen(final boolean mac) {
+        macPhotos = mac;
+        screen(mac ? 1 : 2, mac ? "Foto de la antena" : "Fotos del cliente");
+        para(mac ? "Toma la foto de la etiqueta donde se vea la MAC del WiFi (WLAN), bien enfocada y con luz."
+                : "Son opcionales: puedes seguir sin ellas.");
+        for (int i = mac ? 0 : 1; i < (mac ? 1 : KINDS.length); i++) {
             final String kind = KINDS[i];
-            boolean has = photos.containsKey(kind);
+            boolean has = photos.containsKey(kind) && !(mac && macAuto);
             TextView t = text((has ? "✅ " : "• ") + KIND_LABEL[i], 16, true, has ? GREEN : DARK);
             t.setPadding(0, dp(14), 0, 0);
             LinearLayout row = new LinearLayout(this);
@@ -933,11 +963,12 @@ public class TechActivity extends Activity implements LocationListener {
             cam.setLayoutParams(a); gal.setLayoutParams(b);
         }
         final TextView msg = para("");
-        button("Siguiente: la antena", true, v -> {
+        button(mac ? "Siguiente: datos del cliente" : "Siguiente: revisar", true, v -> {
             if (!photos.containsKey("mac")) { error(msg, "Falta la foto de la etiqueta con la MAC"); return; }
-            antennaScreen();
+            if (mac) form(null); else confirmScreen();
         });
-        button("Atrás", false, v -> form(null));
+        if (mac) button("Atrás", false, v -> { if (antenna != null) antennaInfo(); else antennaScreen(); });
+        else button("Atrás", false, v -> form(null));
     }
 
     private void takePhoto(String kind) {
@@ -969,7 +1000,8 @@ public class TechActivity extends Activity implements LocationListener {
             ui.post(() -> {
                 if (b64 == null) { Toasts.show(this, "No se pudo leer la foto, inténtalo de nuevo"); return; }
                 photos.put(kind, b64);
-                photosScreen();
+                if ("mac".equals(kind)) macAuto = false;
+                photosScreen(macPhotos);
             });
         });
     }
@@ -1005,7 +1037,8 @@ public class TechActivity extends Activity implements LocationListener {
 
     // ── 3. Antena ──
     private void antennaScreen() {
-        screen(3, "La antena");
+        screen(1, "La antena");
+        startLocation();
         add(new Draw.Wifi(this));
         para("Conecta la antena a un router (o al punto de acceso) y conecta el celular a ese WiFi. "
                 + "Si dice \"Esta red no tiene internet\", elige \"Mantener conexión\": los datos móviles siguen funcionando para registrar.");
@@ -1013,10 +1046,12 @@ public class TechActivity extends Activity implements LocationListener {
         button("Buscar la antena", true, v -> findAntenna(msg));
         button("Registrar sin leer la antena", false, v -> {
             if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).close();
-            antenna = null;
-            confirmScreen();
+            antenna = null; antCfg = null; brand = null; model = null; sectorName = null; macs.clear(); signal = null; linked = false;
+            wifiMac = null;
+            if (macAuto) { photos.remove("mac"); macAuto = false; }
+            photosScreen(true);
         });
-        button("Atrás", false, v -> photosScreen());
+        button("Cancelar", false, v -> home());
     }
 
     private void add(View v) {
@@ -1046,22 +1081,36 @@ public class TechActivity extends Activity implements LocationListener {
         return out;
     }
 
+    private Antenna makeAntenna(JSONObject a) {
+        Network wifi = Net.wifiNetwork(this);
+        return "mikrotik".equals(a.optString("brand"))
+                ? new MikroAntenna(wifi, a.optString("ip"), a.optInt("api_port", 8728), a.optString("user"), a.optString("pass"))
+                : new AirOsAntenna(wifi, a.optString("ip"), a.optString("user"), a.optString("pass"));
+    }
+
+    /** Vuelve a entrar a la antena: mientras se llenan los datos el celular pudo cambiar de red. */
+    private void reconnect() throws Exception {
+        if (antCfg == null) { antenna.login(); return; }
+        Antenna n = makeAntenna(antCfg);
+        n.login();
+        if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).close();
+        antenna = n;
+    }
+
     private void findAntenna(final TextView msg) {
         msg.setTextColor(Color.DKGRAY);
         if (Net.gateway(this) == null) { error(msg, "El celular no está en un WiFi. Conéctalo al WiFi del router de la antena."); return; }
         msg.setText("Buscando la antena… (hasta 1 minuto)");
         final List<JSONObject> list = candidates();
         bg(() -> {
-            Network wifi = Net.wifiNetwork(this);
             StringBuilder tried = new StringBuilder();
             Antenna ant = null;
             String br = null;
             for (JSONObject a : list) {
                 if (a == null) continue;
                 boolean mk = "mikrotik".equals(a.optString("brand"));
-                Antenna c = mk ? new MikroAntenna(wifi, a.optString("ip"), a.optInt("api_port", 8728), a.optString("user"), a.optString("pass"))
-                        : new AirOsAntenna(wifi, a.optString("ip"), a.optString("user"), a.optString("pass"));
-                try { c.login(); ant = c; br = mk ? "mikrotik" : "ubiquiti"; break; }
+                Antenna c = makeAntenna(a);
+                try { c.login(); ant = c; antCfg = a; br = mk ? "mikrotik" : "ubiquiti"; break; }
                 catch (Exception e) {
                     if (c instanceof MikroAntenna) ((MikroAntenna) c).close();
                     tried.append(mk ? "MikroTik " : "Ubiquiti ").append(a.optString("ip")).append(": ").append(e.getMessage()).append("\n");
@@ -1073,13 +1122,16 @@ public class TechActivity extends Activity implements LocationListener {
                 return;
             }
             antenna = ant; brand = br;
-            macs.clear();
+            macs.clear(); wifiMac = null; model = null;
+            if (macAuto) { photos.remove("mac"); macAuto = false; }
             try {
                 Antenna.Identity id = ant.identity();
                 macs.addAll(id.macs);
+                wifiMac = id.wifiMac;
                 model = id.model;
             } catch (Exception ignored) { }
             readLink();
+            fichaMac();
             ui.post(this::antennaInfo);
         });
     }
@@ -1105,77 +1157,206 @@ public class TechActivity extends Activity implements LocationListener {
         return null;
     }
 
+    /** A los datos del cliente; si no hay MAC leída ni foto, primero la foto. */
+    private void toForm() { if (photos.containsKey("mac")) form(null); else photosScreen(true); }
+
+    /** Ficha en imagen con la MAC del WiFi leída de la antena: reemplaza la foto de la etiqueta. */
+    private void fichaMac() {
+        if (wifiMac == null || (photos.containsKey("mac") && !macAuto)) return;
+        List<String[]> f = new ArrayList<>();
+        f.add(new String[]{"MAC del WiFi (WLAN)", wifiMac});
+        f.add(new String[]{"Equipo", ("mikrotik".equals(brand) ? "MikroTik" : "Ubiquiti") + (model != null ? " " + model : "")});
+        String cl = (client.optString("first_name") + " " + client.optString("last_name")).trim();
+        if (!cl.isEmpty()) f.add(new String[]{"Cliente", cl});
+        if (sectorName != null) f.add(new String[]{"Red", sectorName + (signal != null ? "  ·  " + signal + " dBm" : "")});
+        f.add(new String[]{"Técnico", me.optString("name")});
+        f.add(new String[]{"Fecha", new java.text.SimpleDateFormat("dd/MM/yyyy h:mm a", new Locale("es", "CO")).format(new java.util.Date())});
+        int w = 1000, h = 190 + f.size() * 120;
+        Bitmap b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas c = new android.graphics.Canvas(b);
+        c.drawColor(Color.WHITE);
+        android.graphics.Paint p = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        p.setColor(BLUE2); c.drawRect(0, 0, w, 130, p);
+        p.setColor(Color.WHITE); p.setTextSize(48); p.setTypeface(Typeface.DEFAULT_BOLD);
+        c.drawText("Datos leídos de la antena", 50, 82, p);
+        int y = 190;
+        for (int i = 0; i < f.size(); i++) {
+            p.setTypeface(Typeface.DEFAULT); p.setColor(MUTED); p.setTextSize(30);
+            c.drawText(f.get(i)[0], 50, y, p);
+            p.setTypeface(i == 0 ? Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) : Typeface.DEFAULT_BOLD);
+            p.setColor(DARK); p.setTextSize(i == 0 ? 62 : 42);
+            while (p.measureText(f.get(i)[1]) > w - 100 && p.getTextSize() > 20) p.setTextSize(p.getTextSize() - 2);
+            c.drawText(f.get(i)[1], 50, y + (i == 0 ? 62 : 50), p);
+            y += 120;
+        }
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        b.compress(Bitmap.CompressFormat.JPEG, 90, out);
+        b.recycle();
+        photos.put("mac", Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP));
+        macAuto = true;
+    }
+
     private void antennaInfo() {
-        screen(3, "Antena encontrada");
-        para((brand.equals("mikrotik") ? "MikroTik" : "Ubiquiti") + (model != null ? " " + model : ""));
-        para("MAC: " + (macs.isEmpty() ? "no se pudo leer" : macs.get(0)) + (macs.size() > 1 ? "  (+" + (macs.size() - 1) + ")" : ""));
-        TextView l = para(linked ? "Enlazada a " + sectorName + (signal != null ? " con " + signal + " dBm" : "") : "Sin enlace con ninguna torre todavía");
-        l.setTextColor(linked ? GREEN : Color.parseColor("#8a5300"));
-        para("Compara la MAC con la etiqueta de la foto.");
-        if (linked) button("Apuntar con señal en vivo", true, v -> aimScreen());
-        button("Buscar sector y enlazar", !linked, v -> scanScreen());
-        if (linked) button("Siguiente: registrar", true, v -> confirmScreen());
+        screen(1, "Antena encontrada");
+        cardOpen();
+        row("📡", "Equipo", ("mikrotik".equals(brand) ? "MikroTik" : "Ubiquiti") + (model != null ? " " + model : ""));
+        row("📶", "MAC del WiFi (WLAN)", wifiMac != null ? wifiMac : "No se pudo leer");
+        cardClose();
+        if (wifiMac != null) banner(macAuto ? "✅ La app leyó la MAC: no necesitas tomar la foto." : "✅ MAC leída y foto de la etiqueta guardada.", GREEN, Color.parseColor("#e4f4e8"));
+        else banner("No se pudo leer la MAC del WiFi: después te pide la foto de la etiqueta.", AMBER, Color.parseColor("#fff4de"));
+        if (linked) banner("✅ Enlazada a " + sectorName + (signal != null ? " con " + signal + " dBm" : ""), GREEN, Color.parseColor("#e4f4e8"));
+        else banner("Todavía no está enlazada con ninguna torre.", AMBER, Color.parseColor("#fff4de"));
+        if (linked) button("Alinear con señal en vivo", true, v -> aimScreen());
+        button("Escanear redes", !linked, v -> scanScreen());
+        button(linked ? "Siguiente: datos del cliente" : "Seguir sin enlazar", false, v -> toForm());
+        if (wifiMac != null) button("Agregar foto de la etiqueta (opcional)", false, v -> photosScreen(true));
         button("Atrás", false, v -> antennaScreen());
     }
 
+    // ── Escaneo: como el "Site Survey" / "Scan" de la antena, con los sectores del técnico de primeros ──
     private void scanScreen() {
-        screen(3, "Buscando sectores");
+        screen(1, "Escaneando redes");
         add(new Draw.Scan(this));
-        final TextView msg = para("La antena está mirando qué sectores alcanza…");
+        final TextView msg = para("La antena está mirando qué redes alcanza…");
+        msg.setGravity(Gravity.CENTER);
         bg(() -> {
+            // Por si el administrador acaba de asignar un sector (si no hay internet, se usa lo guardado)
+            final JSONObject[] fresh = {null};
+            Thread t = new Thread(() -> { try { fresh[0] = Net.tech("GET", "/me", null, token, 8000); } catch (Exception ignored) { } });
+            t.start();
             try {
-                List<Antenna.Seen> seen = antenna.scan();
-                final List<Antenna.Seen> ours = new ArrayList<>();
-                for (Antenna.Seen s : seen) if (sectorBySsid(s.ssid) != null) ours.add(s);
-                Collections.sort(ours, (x, y) -> y.signal - x.signal);
-                ui.post(() -> showSectors(ours));
+                List<Antenna.Seen> got;
+                try { got = antenna.scan(); } catch (Exception first) { reconnect(); got = antenna.scan(); }
+                try { t.join(8000); } catch (InterruptedException ignored) { }
+                final List<Antenna.Seen> seen = new ArrayList<>(got);
+                ui.post(() -> {
+                    if (msg.getParent() != box) return;
+                    if (fresh[0] != null) { me = fresh[0]; saveMe(me); }
+                    showNetworks(seen);
+                });
             } catch (Exception e) {
                 final String m = e.getMessage();
-                ui.post(() -> { error(msg, "No se pudo escanear: " + m); button("Intentar de nuevo", true, v -> scanScreen()); button("Atrás", false, v -> antennaInfo()); });
+                ui.post(() -> {
+                    if (msg.getParent() != box) return;
+                    error(msg, "No se pudo escanear: " + m);
+                    button("Intentar de nuevo", true, v -> scanScreen());
+                    button("Atrás", false, v -> antennaInfo());
+                });
             }
         });
     }
 
-    private void showSectors(List<Antenna.Seen> ours) {
-        screen(3, ours.isEmpty() ? "No veo sectores" : "Sectores que ve la antena");
-        if (ours.isEmpty()) para("La antena no ve ningún sector de la lista. Gírala hacia la torre y busca de nuevo.");
-        final TextView msg = para("");
-        for (int i = 0; i < Math.min(ours.size(), 6); i++) {
-            final Antenna.Seen s = ours.get(i);
-            final JSONObject sec = sectorBySsid(s.ssid);
-            button(sec.optString("name") + "  ·  " + s.signal + " dBm", i == 0, v -> applySector(sec, msg));
+    private static int signalColor(int s) {
+        return s >= -65 ? GREEN : s >= -72 ? Color.parseColor("#3c9a2e") : s >= -78 ? Color.parseColor("#e0a000") : RED;
+    }
+
+    private void showNetworks(List<Antenna.Seen> seen) {
+        List<Antenna.Seen> ours = new ArrayList<>(), others = new ArrayList<>();
+        for (Antenna.Seen s : seen) (sectorBySsid(s.ssid) != null ? ours : others).add(s);
+        Collections.sort(ours, (x, y) -> y.signal - x.signal);
+        Collections.sort(others, (x, y) -> y.signal - x.signal);
+        JSONArray mine = me.optJSONArray("sectors");
+        screen(1, "Redes que ve la antena", seen.size() + (seen.size() == 1 ? " red" : " redes"));
+        if (seen.isEmpty()) banner("La antena no ve ninguna red. Gírala hacia la torre y vuelve a escanear.", AMBER, Color.parseColor("#fff4de"));
+        if (mine == null || mine.length() == 0) banner("⚠️ No tienes sectores asignados. Avísale al administrador.", AMBER, Color.parseColor("#fff4de"));
+        else if (ours.isEmpty() && !others.isEmpty())
+            banner("La antena ve estas redes, pero ninguna está asignada a ti. Gírala hacia tu torre o avísale al administrador cuál falta.", AMBER, Color.parseColor("#fff4de"));
+        button("Volver a escanear", ours.isEmpty(), v -> scanScreen());
+        if (!ours.isEmpty()) {
+            section("⭐ Tus sectores");
+            for (Antenna.Seen s : ours) netCard(s, sectorBySsid(s.ssid));
         }
-        button("Buscar de nuevo", false, v -> scanScreen());
+        if (!others.isEmpty()) {
+            section("Otras redes");
+            for (int i = 0; i < Math.min(others.size(), 25); i++) netCard(others.get(i), null);
+        }
+        button("Seguir sin enlazar", false, v -> toForm());
         button("Atrás", false, v -> antennaInfo());
     }
 
-    private void applySector(final JSONObject sec, final TextView msg) {
-        msg.setTextColor(Color.DKGRAY);
-        msg.setText("Configurando la antena en " + sec.optString("name") + "… puede reiniciarse (hasta 1 minuto).");
-        final String key = "mikrotik".equals(brand) ? sec.optString("wifi_key_mk") : sec.optString("wifi_key_ubnt");
+    /** Una red del escaneo: nombre, MAC, dBm y barra de señal. */
+    private void netCard(final Antenna.Seen s, final JSONObject sec) {
+        LinearLayout c = new LinearLayout(this);
+        c.setOrientation(LinearLayout.VERTICAL);
+        c.setPadding(dp(14), dp(12), dp(14), dp(12));
+        GradientDrawable g = round(sec != null ? Color.WHITE : Color.parseColor("#f3f6f8"), 14);
+        g.setStroke(dp(sec != null ? 2 : 1), sec != null ? BLUE : LINE);
+        c.setBackground(g);
+        LinearLayout top = new LinearLayout(this); top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView n = new TextView(this);
+        n.setText(sec != null ? sec.optString("name") : s.ssid); n.setTextSize(16); n.setTypeface(Typeface.DEFAULT_BOLD); n.setTextColor(sec != null ? DARK : MUTED);
+        top.addView(n, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
+        int col = signalColor(s.signal);
+        TextView d = new TextView(this);
+        d.setText(s.signal + " dBm"); d.setTextSize(15); d.setTypeface(Typeface.DEFAULT_BOLD); d.setTextColor(col);
+        top.addView(d);
+        c.addView(top);
+        String sub = (sec != null ? s.ssid : "") + (s.mac != null && !s.mac.isEmpty() ? (sec != null ? "  ·  " : "") + s.mac : "");
+        if (!sub.isEmpty()) {
+            TextView t = new TextView(this); t.setText(sub); t.setTextSize(13); t.setTextColor(MUTED); t.setPadding(0, dp(2), 0, 0);
+            c.addView(t);
+        }
+        // Barra: -90 vacía, -50 llena
+        float q = Math.max(0.04f, Math.min(1f, (s.signal + 90) / 40f));
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackground(round(LINE, 4));
+        View fill = new View(this); fill.setBackground(round(col, 4));
+        bar.addView(fill, new LinearLayout.LayoutParams(0, dp(6), q));
+        bar.addView(new View(this), new LinearLayout.LayoutParams(0, dp(6), 1f - q));
+        c.addView(bar, mw(8));
+        c.setClickable(true);
+        c.setOnClickListener(v -> askConnect(s, sec));
+        box.addView(c, mw(8));
+    }
+
+    private void askConnect(final Antenna.Seen s, final JSONObject sec) {
+        final boolean mk = "mikrotik".equals(brand);
+        StringBuilder t = new StringBuilder("La antena se conectará a " + s.ssid + " (" + s.signal + " dBm).");
+        if (sec != null && mk != "mikrotik".equals(sec.optString("kind")))
+            t.append("\n\n⚠️ La torre es ").append(mk ? "Ubiquiti y la antena es MikroTik" : "MikroTik y la antena es Ubiquiti").append(": puede que no conecte.");
+        android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this);
+        if (sec == null) t.append("\n\n⚠️ Esta red no está asignada a ti. Sigue solo si es de tu empresa. Si no conecta, pídele al administrador que la agregue.");
+        b.setTitle(sec != null ? "¿Conectar a " + sec.optString("name") + "?" : "¿Conectar a esta red?")
+                .setMessage(t.toString())
+                .setNegativeButton("Cancelar", null)
+                .setPositiveButton("Conectar", (dlg, w) -> {
+                    if (sec != null) connectTo(s.ssid, sec.optString("name"), sec.optString(mk ? "wifi_key_mk" : "wifi_key_ubnt"), sec.optString("nv2_key_mk"));
+                    else connectTo(s.ssid, s.ssid, "", "");   // solo el SSID: quedan las claves de la antena
+                }).show();
+    }
+
+    /** Cambia el SSID; las claves solo si el panel tiene una: si no, quedan las de la antena. */
+    private void connectTo(final String ssid, final String name, final String key, final String nv2) {
+        busy("Conectando a " + name, new String[]{"Cambiando la red de la antena…", "La antena puede reiniciarse (hasta 1 minuto)…"});
         bg(() -> {
             try {
-                antenna.configure(sec.optString("ssid"), key, null, null);
-                sectorName = sec.optString("name");
+                try { setNv2(nv2); antenna.configure(ssid, key, null, null); }
+                catch (Exception first) { reconnect(); setNv2(nv2); antenna.configure(ssid, key, null, null); }
+                sectorName = name;
+                linked = false; signal = null;
                 ui.post(this::aimScreen);
             } catch (Exception e) {
                 final String m = e.getMessage();
-                ui.post(() -> error(msg, "No se pudo configurar: " + m));
+                ui.post(() -> { antennaInfo(); banner("⚠️ No se pudo configurar: " + m, RED, Color.parseColor("#fde8e7")); });
             }
         });
     }
+
+    private void setNv2(String k) { if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).nv2Key = k; }
 
     private Draw.Gauge gauge;
     private TextView hint;
 
     private void aimScreen() {
-        screen(3, "Apunta la antena");
+        screen(1, "Alinea la antena", sectorName);
         gauge = new Draw.Gauge(this);
         add(gauge);
         hint = text("Conectando con la torre…", 16, true, Color.DKGRAY);
         hint.setGravity(Gravity.CENTER);
         para("Gira despacio. El pitido se acelera cuando la señal mejora.");
-        button("Listo, siguiente: registrar", true, v -> confirmScreen());
+        button("Listo: datos del cliente", true, v -> aimDone());
+        button("Escanear otra vez", false, v -> scanScreen());
+        button("Atrás", false, v -> antennaInfo());
         aiming = true;
         try { tone = new ToneGenerator(AudioManager.STREAM_MUSIC, 90); } catch (Exception ignored) { }
         bg(() -> {
@@ -1189,7 +1370,7 @@ public class TechActivity extends Activity implements LocationListener {
                     fails = 0;
                 } catch (Exception e) {
                     linked = false; signal = null;
-                    if (++fails % 5 == 0) { try { antenna.login(); } catch (Exception ignored) { } }
+                    if (++fails % 5 == 0) { try { reconnect(); } catch (Exception ignored) { } }
                 }
                 ui.post(this::paintSignal);
                 try { Thread.sleep(1000); } catch (InterruptedException ignored) { }
@@ -1198,13 +1379,26 @@ public class TechActivity extends Activity implements LocationListener {
         ui.post(beep);
     }
 
+    /** Avisa si la señal es débil o no hay enlace, pero deja seguir. */
+    private void aimDone() {
+        final Integer s = signal;
+        final boolean ok = linked && s != null;
+        if (ok && s >= -75) { toForm(); return; }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(ok ? "Señal débil" : "Sin enlace")
+                .setMessage(ok ? "La señal está en " + s + " dBm. Con menos de -75 el internet puede fallar. ¿Seguir así?"
+                        : "La antena no está enlazada con la torre, así que el cliente no tendrá internet al registrar. ¿Seguir así?")
+                .setNegativeButton("Seguir alineando", null)
+                .setPositiveButton("Seguir así", (d, w) -> toForm()).show();
+    }
+
     private void paintSignal() {
         if (gauge == null || hint == null) return;
         Integer s = signal;
         gauge.target = linked ? s : null;
         gauge.invalidate();
         if (!linked || s == null) { hint.setTextColor(Color.DKGRAY); hint.setText("Sin enlace todavía…"); return; }
-        hint.setTextColor(s >= -65 ? GREEN : s >= -72 ? Color.parseColor("#3c9a2e") : s >= -78 ? Color.parseColor("#e0a000") : RED);
+        hint.setTextColor(signalColor(s));
         hint.setText(s + " dBm" + (sectorName != null ? "  ·  " + sectorName : ""));
     }
 
@@ -1233,14 +1427,15 @@ public class TechActivity extends Activity implements LocationListener {
     private void confirmScreen() { confirmScreen(null); }
 
     private void confirmScreen(String err) {
-        screen(4, "Revisa y registra");
+        screen(3, "Revisa y registra");
         cardOpen();
         row("👤", "Cliente", client.optString("first_name") + " " + client.optString("last_name") + "\nCC " + client.optString("cedula"));
         row("📱", "Contacto", client.optString("phone") + (client.optString("email").isEmpty() ? "" : "\n" + client.optString("email")));
         row("🏠", "Dirección", client.optString("address") + (client.optString("city").isEmpty() ? "" : ", " + client.optString("city")));
         row("📶", "Plan", planName);
-        row("📷", "Fotos", photos.size() + " foto" + (photos.size() == 1 ? "" : "s"));
-        row("📡", "Antena", antenna != null ? (macs.isEmpty() ? "MAC sin leer" : macs.get(0)) + (signal != null ? "  ·  " + signal + " dBm" : "") + (sectorName != null ? "\nSector " + sectorName : "")
+        int shots = photos.size() - (macAuto ? 1 : 0);
+        row("📷", "Fotos", (macAuto ? "Ficha de la antena (automática)" : "") + (shots > 0 ? (macAuto ? " + " : "") + shots + " foto" + (shots == 1 ? "" : "s") : ""));
+        row("📡", "Antena", antenna != null ? (wifiMac == null ? "MAC sin leer" : wifiMac) + (signal != null ? "  ·  " + signal + " dBm" : "") + (sectorName != null ? "\n" + (sectorName.toLowerCase(Locale.ROOT).startsWith("sector") ? "" : "Sector ") + sectorName : "")
                 : "Sin leer: se usa la foto de la MAC");
         row("📍", "Ubicación", here != null ? String.format(Locale.ROOT, "%.5f, %.5f (±%.0f m)", here.getLatitude(), here.getLongitude(), here.getAccuracy()) : "Sin GPS");
         cardClose();
@@ -1254,6 +1449,7 @@ public class TechActivity extends Activity implements LocationListener {
         bg(() -> {
             try {
                 if (here != null) { client.put("lat", here.getLatitude()); client.put("lng", here.getLongitude()); }
+                if (macAuto) fichaMac();   // con el cliente, la red y la señal ya definidos
                 JSONObject b = new JSONObject().put("client", client).put("plan_id", planId);
                 if (orgId != null) b.put("org_id", orgId);
                 JSONObject ant = new JSONObject().put("macs", new JSONArray(macs));
@@ -1313,12 +1509,18 @@ public class TechActivity extends Activity implements LocationListener {
         });
     }
 
+    /** El equipo queda con el nombre del cliente (el mismo del PPPoE), no con el de la plantilla. */
+    private void nameDevice() {
+        if (antenna instanceof MikroAntenna) ((MikroAntenna) antenna).deviceName = pppUser;
+        else if (antenna instanceof AirOsAntenna) ((AirOsAntenna) antenna).deviceName = pppUser;
+    }
+
     private void writePppoe() {
         busy("Configurando la antena", new String[]{"Escribiendo el usuario de internet en la antena…", "Guardando la configuración…"});
         bg(() -> {
             try {
-                try { antenna.configure(null, null, pppUser, pppPass); }
-                catch (Exception first) { antenna.login(); antenna.configure(null, null, pppUser, pppPass); }
+                try { nameDevice(); antenna.configure(null, null, pppUser, pppPass); }
+                catch (Exception first) { reconnect(); nameDevice(); antenna.configure(null, null, pppUser, pppPass); }
             } catch (Exception e) {
                 final String d = "No se pudo escribir el PPPoE en la antena: " + e.getMessage();
                 try { Net.tech("POST", "/registrations/" + regId + "/report", new JSONObject().put("detail", d), token, 20000); } catch (Exception ignored) { }
@@ -1365,7 +1567,7 @@ public class TechActivity extends Activity implements LocationListener {
         banner("✅ " + client.optString("first_name") + " " + client.optString("last_name") + " ya tiene internet con " + planName + ".",
                 GREEN, Color.parseColor("#e4f4e8"));
         shareButtons();
-        button("Registrar otro cliente", true, v -> { resetDraft(); form(null); });
+        button("Registrar otro cliente", true, v -> { resetDraft(); pickOrg(false); });
         button("Ir al inicio", false, v -> home());
     }
 

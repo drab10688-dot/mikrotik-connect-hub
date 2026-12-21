@@ -8,6 +8,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -25,7 +26,11 @@ final class MikroAntenna implements Antenna {
     private Socket sock;
     private InputStream in;
     private OutputStream out;
-    private String wlan = null, profile = null;
+    private String wlan = null, profile = null, protocol = null;
+    /** Clave NV2 del sector: va aparte de la WPA2. Null o vacía = la que trae la antena. */
+    String nv2Key;
+    /** Nombre del equipo que se pone junto con el PPPoE. Null = no tocarlo. */
+    String deviceName;
 
     MikroAntenna(Network net, String host, int port, String user, String pass) {
         this.net = net; this.host = host; this.port = port; this.user = user; this.pass = pass;
@@ -120,6 +125,7 @@ final class MikroAntenna implements Antenna {
         Map<String, String> first = w.get(0);
         wlan = first.get(".id");
         profile = first.get("security-profile");
+        protocol = first.get("wireless-protocol");
     }
 
     void close() {
@@ -189,11 +195,27 @@ final class MikroAntenna implements Antenna {
                     cmd("/interface/wireless/security-profiles/set", "=numbers=" + profile,
                             "=wpa-pre-shared-key=" + key, "=wpa2-pre-shared-key=" + key);
                 }
-                cmd("/interface/wireless/set", "=.id=" + wlan, "=ssid=" + ssid);
+                List<String> set = new ArrayList<>();
+                Collections.addAll(set, "/interface/wireless/set", "=.id=" + wlan, "=ssid=" + ssid);
+                if (nv2Key != null && !nv2Key.isEmpty()) {
+                    set.add("=nv2-security=enabled");
+                    set.add("=nv2-preshared-key=" + nv2Key);
+                    // Una antena fija en 802.11 no vería la torre NV2; "any" usa el protocolo de la torre
+                    if (protocol != null && !protocol.contains("nv2") && !protocol.equals("any")) set.add("=wireless-protocol=any");
+                }
+                cmd(set.toArray(new String[0]));
             }
             if (pc != null) {
                 cmd("/interface/pppoe-client/set", "=.id=" + pc.get(".id"), "=user=" + pppUser,
                         "=password=" + (pppPass == null ? "" : pppPass), "=disabled=no");
+                if (deviceName != null && !deviceName.isEmpty()) {
+                    try { cmd("/system/identity/set", "=name=" + deviceName); } catch (Exception ignored) { }
+                    // Radio Name: con el que se ve el cliente en la torre. Si no acepta uno largo, va recortado
+                    try { cmd("/interface/wireless/set", "=.id=" + wlan, "=radio-name=" + deviceName); }
+                    catch (Exception longName) {
+                        if (deviceName.length() > 15) try { cmd("/interface/wireless/set", "=.id=" + wlan, "=radio-name=" + deviceName.substring(0, 15)); } catch (Exception ignored) { }
+                    }
+                }
             }
         } catch (Fail f) {
             throw f;
@@ -209,6 +231,13 @@ final class MikroAntenna implements Antenna {
         if (pc != null && !"true".equals(pc.get("disabled"))) {
             String u = pc.get("user");
             if (u != null && !u.trim().isEmpty()) id.pppoeUser = u.trim();
+        }
+        // Primero la del WiFi: /interface/print empieza por ether1 (LAN)
+        for (Map<String, String> w : cmd("/interface/wireless/print")) {
+            String mac = w.get("mac-address");
+            if (!String.valueOf(wlan).equals(w.get(".id")) || mac == null || mac.isEmpty() || mac.startsWith("00:00:00")) continue;
+            id.wifiMac = mac.toUpperCase(java.util.Locale.ROOT);
+            id.macs.add(id.wifiMac);
         }
         for (Map<String, String> i : cmd("/interface/print")) {
             String mac = i.get("mac-address");

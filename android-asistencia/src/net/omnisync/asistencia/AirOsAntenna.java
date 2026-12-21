@@ -198,6 +198,14 @@ final class AirOsAntenna implements Antenna {
         return null;
     }
 
+    /** MAC del radio (ath0) en status.cgi; null si no viene. */
+    static String wifiMac(String status) {
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"ifname\"\\s*:\\s*\"ath0\"[^{}]*?\"hwaddr\"\\s*:\\s*\"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\"").matcher(status);
+        if (!m.find()) return null;
+        String mac = m.group(1).toUpperCase(java.util.Locale.ROOT);
+        return mac.startsWith("00:00:00") ? null : mac;
+    }
+
     /** PPPoE activo en la plantilla (modo router con PPPoE). */
     private static boolean pppoeOn(String cfg) {
         return value(cfg, "ppp.1.name") != null
@@ -208,6 +216,9 @@ final class AirOsAntenna implements Antenna {
      * Cambia sector y/o PPPoE en system.cfg, lo sube y lo aplica en un solo paso
      * (la antena reinicia el radio una sola vez).
      */
+    /** Nombre del equipo que se pone junto con el PPPoE. Null = no tocarlo. */
+    String deviceName;
+
     @Override
     public void configure(String ssid, String key, String pppUser, String pppPass) throws Exception {
         String cfg = readCfg();
@@ -225,7 +236,8 @@ final class AirOsAntenna implements Antenna {
                 else if (key != null && !key.isEmpty() && l.matches("wpasupplicant\\.profile\\.1\\.network\\.\\d+\\.psk=.*")) l = l.substring(0, l.indexOf('=') + 1) + key;
             }
             if (ppp) {
-                if (l.startsWith("ppp.1.name=")) l = "ppp.1.name=" + pppUser;
+                if (deviceName != null && !deviceName.isEmpty() && l.startsWith("resolv.host.1.name=")) l = "resolv.host.1.name=" + deviceName;
+                else if (l.startsWith("ppp.1.name=")) l = "ppp.1.name=" + pppUser;
                 else if (l.startsWith("ppp.1.password=")) { l = "ppp.1.password=" + (pppPass == null ? "" : pppPass); passDone = true; }
             }
             sb.append(l).append('\n');
@@ -245,6 +257,8 @@ final class AirOsAntenna implements Antenna {
         // MACs de las interfaces (el PPPoE sale por el radio, ath0)
         String st;
         try { st = get("/status.cgi"); } catch (Exception e) { login(); st = get("/status.cgi"); }
+        id.wifiMac = wifiMac(st);
+        if (id.wifiMac != null) id.macs.add(id.wifiMac);
         java.util.regex.Matcher m = java.util.regex.Pattern
                 .compile("\"hwaddr\"\\s*:\\s*\"([0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5})\"").matcher(st);
         while (m.find()) {

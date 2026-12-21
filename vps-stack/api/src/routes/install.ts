@@ -71,7 +71,7 @@ function publicSettings(r: any) {
     ubnt_ip: r?.ubnt_ip || '192.168.1.20', ubnt_user: r?.ubnt_user || '', ubnt_pass_set: Boolean(r?.ubnt_pass),
     ubnt_wifi_key_set: Boolean(r?.ubnt_wifi_key),
     mk_ip: r?.mk_ip || '192.168.88.1', mk_user: r?.mk_user || '', mk_pass_set: Boolean(r?.mk_pass),
-    mk_api_port: r?.mk_api_port || 8728, mk_wifi_key_set: Boolean(r?.mk_wifi_key),
+    mk_api_port: r?.mk_api_port || 8728, mk_wifi_key_set: Boolean(r?.mk_wifi_key), mk_nv2_key_set: Boolean(r?.mk_nv2_key),
     support_phone: r?.support_phone || '',
   };
 }
@@ -92,16 +92,16 @@ installRouter.put('/settings', async (req: AuthRequest, res: Response) => {
     const vals = [
       str(b.ubnt_ip, 64) || '192.168.1.20', str(b.ubnt_user, 64), secret(b.ubnt_pass, cur?.ubnt_pass), secret(b.ubnt_wifi_key, cur?.ubnt_wifi_key),
       str(b.mk_ip, 64) || '192.168.88.1', str(b.mk_user, 64), secret(b.mk_pass, cur?.mk_pass), num(b.mk_api_port) || 8728,
-      secret(b.mk_wifi_key, cur?.mk_wifi_key), str(b.support_phone, 40),
+      secret(b.mk_wifi_key, cur?.mk_wifi_key), str(b.support_phone, 40), secret(b.mk_nv2_key, cur?.mk_nv2_key),
     ];
     if (cur) {
       await pool.query(
         `UPDATE install_settings SET ubnt_ip=$2, ubnt_user=$3, ubnt_pass=$4, ubnt_wifi_key=$5, mk_ip=$6, mk_user=$7, mk_pass=$8,
-           mk_api_port=$9, mk_wifi_key=$10, support_phone=$11, updated_at=now() WHERE id=$1`, [cur.id, ...vals]);
+           mk_api_port=$9, mk_wifi_key=$10, support_phone=$11, mk_nv2_key=$12, updated_at=now() WHERE id=$1`, [cur.id, ...vals]);
     } else {
       await pool.query(
-        `INSERT INTO install_settings (tenant_id, ubnt_ip, ubnt_user, ubnt_pass, ubnt_wifi_key, mk_ip, mk_user, mk_pass, mk_api_port, mk_wifi_key, support_phone)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [t, ...vals]);
+        `INSERT INTO install_settings (tenant_id, ubnt_ip, ubnt_user, ubnt_pass, ubnt_wifi_key, mk_ip, mk_user, mk_pass, mk_api_port, mk_wifi_key, support_phone, mk_nv2_key)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`, [t, ...vals]);
     }
     res.json({ data: publicSettings(await settingsRow(t)) });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
@@ -111,7 +111,7 @@ installRouter.put('/settings', async (req: AuthRequest, res: Response) => {
 installRouter.get('/sectors', async (req: AuthRequest, res: Response) => {
   try {
     const { rows } = await pool.query(
-      `SELECT id, name, ssid, kind, (wifi_key IS NOT NULL) AS own_key, tower, latitude, longitude, azimuth, enabled, tech_ids
+      `SELECT id, name, ssid, kind, (wifi_key IS NOT NULL) AS own_key, (nv2_key IS NOT NULL) AS own_nv2, tower, latitude, longitude, azimuth, enabled, tech_ids
          FROM install_sectors WHERE ($1 OR tenant_id IS NOT DISTINCT FROM $2) ORDER BY tower NULLS LAST, name`,
       [scopeAll(req), tenantOf(req)]);
     res.json({ data: rows });
@@ -141,10 +141,12 @@ async function checkTechs(req: AuthRequest, ids: string[], what: string): Promis
 installRouter.post('/sectors', async (req: AuthRequest, res: Response) => {
   try {
     const v = sectorValues(req.body || {});
-    const key = str(req.body?.wifi_key, 128);
+    const newKey = (x: any) => (x === '-' ? null : str(x, 128));
+    const key = newKey(req.body?.wifi_key);
     const { rows } = await pool.query(
-      `INSERT INTO install_sectors (tenant_id, name, ssid, kind, tower, latitude, longitude, azimuth, enabled, wifi_key, tech_ids)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id`, [tenantOf(req), ...v, key, await checkTechs(req, techIds(req.body), 'que usa este sector')]);
+      `INSERT INTO install_sectors (tenant_id, name, ssid, kind, tower, latitude, longitude, azimuth, enabled, wifi_key, tech_ids, nv2_key)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id`, [tenantOf(req), ...v, key, await checkTechs(req, techIds(req.body), 'que usa este sector'),
+        v[2] === 'mikrotik' ? newKey(req.body?.nv2_key) : null]);
     res.json({ data: rows[0] });
   } catch (e: any) { res.status(400).json({ error: e.message }); }
 });
@@ -152,13 +154,15 @@ installRouter.post('/sectors', async (req: AuthRequest, res: Response) => {
 installRouter.put('/sectors/:id', async (req: AuthRequest, res: Response) => {
   try {
     const v = sectorValues(req.body || {});
-    const k = req.body?.wifi_key;
+    const editKey = (x: any) => (x === undefined || x === null || x === '' ? null : String(x).slice(0, 128));
     // wifi_key: vacío = no cambiar, "-" = usar la clave general de la marca
     const { rowCount } = await pool.query(
       `UPDATE install_sectors SET name=$3, ssid=$4, kind=$5, tower=$6, latitude=$7, longitude=$8, azimuth=$9, enabled=$10,
-         wifi_key = CASE WHEN $11::text IS NULL THEN wifi_key WHEN $11 = '-' THEN NULL ELSE $11 END, tech_ids = $13
+         wifi_key = CASE WHEN $11::text IS NULL THEN wifi_key WHEN $11 = '-' THEN NULL ELSE $11 END, tech_ids = $13,
+         nv2_key = CASE WHEN $5::text <> 'mikrotik' OR $14::text = '-' THEN NULL WHEN $14::text IS NULL THEN nv2_key ELSE $14 END
        WHERE id=$1 AND ($2::boolean OR tenant_id IS NOT DISTINCT FROM $12)`,
-      [req.params.id, scopeAll(req), ...v, k === undefined || k === '' ? null : String(k).slice(0, 128), tenantOf(req), await checkTechs(req, techIds(req.body), 'que usa este sector')]);
+      [req.params.id, scopeAll(req), ...v, editKey(req.body?.wifi_key), tenantOf(req),
+        await checkTechs(req, techIds(req.body), 'que usa este sector'), editKey(req.body?.nv2_key)]);
     if (!rowCount) return res.status(404).json({ error: 'Sector no encontrado' });
     res.json({ data: { ok: true } });
   } catch (e: any) { res.status(400).json({ error: e.message }); }

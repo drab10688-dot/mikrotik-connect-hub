@@ -7,6 +7,7 @@ import {
 } from '../lib/uisp';
 import { umCatalog, umDevices, parseRanges } from '../lib/user-manager';
 import { runRegistration } from '../lib/tech-register';
+import { sectorsByTech, pendingSectors } from '../lib/tech-sectors';
 import { detectTenantUm } from '../lib/um-backup';
 
 /**
@@ -141,8 +142,13 @@ function parseAntennas(b: any, old: TechAntenna[]): { ok: true; list: TechAntenn
 techsRouter.get('/', async (req: AuthRequest, res: Response) => {
   const t = tenantOf(req, res); if (!t) return;
   try {
-    const { rows } = await pool.query(`SELECT ${PUBLIC_COLS} FROM tech_installers WHERE tenant_id = $1 ORDER BY name`, [t]);
-    res.json({ data: rows.map(pub) });
+    const { rows } = await pool.query(`SELECT ${PUBLIC_COLS}, synced_at, synced_sectors FROM tech_installers WHERE tenant_id = $1 ORDER BY name`, [t]);
+    const sectors = await sectorsByTech(t, rows.map((r) => r.id));
+    // Al panel solo le llegan los nombres de los sectores que faltan por bajar
+    res.json({ data: rows.map(({ synced_sectors, ...r }) => {
+      const list = sectors.get(r.id) || [];
+      return { ...pub(r), sectors_total: list.length, sectors_pending: pendingSectors(list, synced_sectors) };
+    }) });
   } catch (e) { fail(res, e); }
 });
 

@@ -537,12 +537,12 @@ function RefsTab() {
 }
 
 // ─── Sectores ──────────────────────────────────────────────────────────
-const EMPTY_SECTOR = { name: "", ssid: "", kind: "airmax", tower: "", latitude: "", longitude: "", azimuth: "", wifi_key: "", enabled: true, tech_ids: [] as string[] };
+const EMPTY_SECTOR = { name: "", ssid: "", kind: "airmax", tower: "", latitude: "", longitude: "", azimuth: "", wifi_key: "", nv2_key: "", enabled: true, tech_ids: [] as string[] };
 
 function SectorDialog({ sector, onClose }: { sector: any | null; onClose: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState<any>(EMPTY_SECTOR);
-  useEffect(() => { if (sector) setF({ ...EMPTY_SECTOR, ...Object.fromEntries(Object.entries(sector).map(([k, v]) => [k, v ?? ""])), wifi_key: "", tech_ids: sector.tech_ids || [] }); }, [sector]);
+  useEffect(() => { if (sector) setF({ ...EMPTY_SECTOR, ...Object.fromEntries(Object.entries(sector).map(([k, v]) => [k, v ?? ""])), wifi_key: "", nv2_key: "", tech_ids: sector.tech_ids || [] }); }, [sector]);
   const { data: techs = [] } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list(), enabled: !!sector });
   const save = useMutation({
     mutationFn: () => (sector?.id ? installApi.updateSector(sector.id, f) : installApi.createSector(f)),
@@ -569,9 +569,19 @@ function SectorDialog({ sector, onClose }: { sector: any | null; onClose: () => 
           <div className="space-y-1"><Label>Longitud</Label><Input value={f.longitude} onChange={set("longitude")} placeholder="-76.5320" /></div>
           <div className="space-y-1"><Label>Hacia dónde apunta (°)</Label><Input value={f.azimuth} onChange={set("azimuth")} placeholder="0 = norte, 90 = este" /></div>
           <div className="space-y-1">
-            <Label>Clave WiFi propia</Label>
+            <Label>{f.kind === "mikrotik" ? "Clave WiFi normal (WPA2)" : "Clave WiFi propia"}</Label>
             <Input type="password" value={f.wifi_key} onChange={set("wifi_key")} placeholder={sector?.own_key ? "•••• (vacío = no cambiar)" : "Vacío = la general"} autoComplete="new-password" />
           </div>
+          {f.kind === "mikrotik" && (
+            <div className="space-y-1">
+              <Label>Clave NV2</Label>
+              <Input type="password" value={f.nv2_key} onChange={set("nv2_key")} placeholder={sector?.own_nv2 ? "•••• (vacío = no cambiar)" : "Vacío = la general"} autoComplete="new-password" />
+            </div>
+          )}
+          <p className="col-span-2 text-xs text-muted-foreground">
+            {f.kind === "mikrotik" ? "Puedes dejar las dos: la antena usa la que necesite la torre. " : ""}
+            Si tampoco hay clave general en Ajustes, la antena se queda con la que trae. Escribe un guion (-) para borrar la guardada.
+          </p>
           <div className="col-span-2 space-y-1">
             <Label>Técnicos que usan este sector</Label>
             <div className="flex flex-wrap gap-3">
@@ -621,6 +631,7 @@ function SectorsTab() {
                     : <Badge className="bg-red-600">Sin técnico: nadie lo ve</Badge>}
                   {s.latitude == null && <Badge variant="outline" className="border-amber-500 text-amber-600">sin ubicación</Badge>}
                   {s.own_key && <Badge variant="outline">clave propia</Badge>}
+                  {s.own_nv2 && <Badge variant="outline">clave NV2</Badge>}
                   {!s.enabled && <Badge variant="outline">apagado</Badge>}
                 </div>
                 <div className="flex gap-1">
@@ -642,7 +653,7 @@ function SettingsTab() {
   const qc = useQueryClient();
   const { data } = useQuery({ queryKey: ["install-settings"], queryFn: () => installApi.settings() });
   const [f, setF] = useState<any>({});
-  useEffect(() => { if (data) setF({ ...data, ubnt_pass: "", ubnt_wifi_key: "", mk_pass: "", mk_wifi_key: "" }); }, [data]);
+  useEffect(() => { if (data) setF({ ...data, ubnt_pass: "", ubnt_wifi_key: "", mk_pass: "", mk_wifi_key: "", mk_nv2_key: "" }); }, [data]);
   const save = useMutation({
     mutationFn: () => installApi.saveSettings(f),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["install-settings"] }); toast.success("Ajustes guardados"); },
@@ -677,7 +688,9 @@ function SettingsTab() {
           <div className="space-y-1"><Label>Puerto API</Label><Input value={f.mk_api_port || ""} onChange={set("mk_api_port")} /></div>
           <div className="space-y-1"><Label>Usuario</Label><Input value={f.mk_user || ""} onChange={set("mk_user")} /></div>
           {secret("mk_pass", data.mk_pass_set, "Clave de la antena")}
-          {secret("mk_wifi_key", data.mk_wifi_key_set, "Clave WiFi general de los sectores")}
+          {secret("mk_wifi_key", data.mk_wifi_key_set, "Clave WiFi normal (WPA2) general")}
+          {secret("mk_nv2_key", data.mk_nv2_key_set, "Clave NV2 general")}
+          <p className="text-xs text-muted-foreground sm:col-span-2">Sin clave guardada, la antena se queda con la que ya trae. Escribe un guion (-) para borrar una guardada.</p>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1"><Label>WhatsApp de soporte (se muestra en la app)</Label><Input value={f.support_phone || ""} onChange={set("support_phone")} placeholder="573001234567" /></div>

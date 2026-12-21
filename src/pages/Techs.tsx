@@ -584,11 +584,28 @@ function RegistrationsCard() {
   );
 }
 
+/** ¿El celular del técnico ya tiene los últimos sectores? La app los baja cada 3 horas y al abrirla. */
+function SyncState({ t }: { t: any }) {
+  if (!t.synced_at) return <div className="text-xs text-amber-600">La app todavía no ha sincronizado</div>;
+  const d = new Date(t.synced_at);
+  const hour = d.toLocaleTimeString("es-CO", { hour: "numeric", minute: "2-digit" });
+  const when = d.toDateString() === new Date().toDateString() ? `hoy ${hour}` : `${d.toLocaleDateString("es-CO", { day: "numeric", month: "short" })} ${hour}`;
+  const pend: string[] = t.sectors_pending || [];
+  if (pend.length) {
+    return (
+      <div className="max-w-xs text-xs text-amber-600" title="Pídele que abra la app con internet antes de salir">
+        ⚠️ Pendiente: no ha recibido {pend.join(", ")} (última vez {when})
+      </div>
+    );
+  }
+  return <div className="text-xs text-emerald-600">✅ Sincronizado {when} · {t.sectors_total} sector{t.sectors_total === 1 ? "" : "es"}</div>;
+}
+
 export default function Techs() {
   const qc = useQueryClient();
   const [editing, setEditing] = useState<any | null>(null);
   const [open, setOpen] = useState(false);
-  const { data: techs = [], isLoading } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list() });
+  const { data: techs = [], isLoading } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list(), refetchInterval: 60_000 });
   const del = useMutation({
     mutationFn: (id: string) => techsApi.remove(id),
     onSuccess: () => { toast.success("Técnico eliminado"); qc.invalidateQueries({ queryKey: ["techs"] }); },
@@ -638,6 +655,7 @@ export default function Techs() {
                       <td className="px-3 py-2">
                         <div className="flex items-center gap-2 font-medium">{t.name} {!t.active && <Badge variant="secondary">inactivo</Badge>}</div>
                         <div className="font-mono text-xs text-muted-foreground">{t.username}</div>
+                        {t.active && <SyncState t={t} />}
                       </td>
                       <td className="px-3 py-2">{t.um_customer || <span className="text-amber-600">sin customer</span>}</td>
                       <td className="px-3 py-2 font-mono text-xs">{t.ip_ranges || <span className="font-sans text-amber-600">sin rangos</span>}</td>

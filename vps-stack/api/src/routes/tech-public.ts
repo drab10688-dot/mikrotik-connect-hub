@@ -5,6 +5,7 @@ import { pool } from '../lib/db';
 import { getUispConn, listInternetPlans, unsealSecret, crm } from '../lib/uisp';
 import crypto from 'crypto';
 import { techOrgs, findPlan } from '../lib/tech-orgs';
+import { sectorsByTech, markSynced } from '../lib/tech-sectors';
 import { createClientKit, cleanKitClient, EMAIL_RE } from '../lib/tech-register';
 import { newRef, runRegistration } from '../lib/tech-register';
 import { pppoeOnline, pppoeTrace, notifyIsp, notifyIspPhoto, settingsRow } from './install';
@@ -115,15 +116,14 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
       { brand: 'ubiquiti', ip: st?.ubnt_ip || '192.168.1.20', user: st?.ubnt_user || '', pass: st?.ubnt_pass || '' },
       { brand: 'mikrotik', ip: st?.mk_ip || '192.168.88.1', user: st?.mk_user || '', pass: st?.mk_pass || '', api_port: st?.mk_api_port || 8728 },
     ].filter((x) => x.user);
-    const { rows: sectors } = await pool.query(
-      `SELECT name, ssid, kind, tower, latitude, longitude, wifi_key FROM install_sectors
-        WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled AND $2::uuid = ANY(tech_ids)
-        ORDER BY tower NULLS LAST, name`, [t.tenant_id, t.id]);
+    const sectors = (await sectorsByTech(t.tenant_id, [t.id])).get(t.id) || [];
     const { rows: isp } = await pool.query(`SELECT name FROM tenants WHERE id = $1`, [t.tenant_id]);
     const missing: string[] = [];
     if (!t.um_customer) missing.push('customer del User Manager');
     if (!t.ip_ranges) missing.push('rangos de IP');
     if (!plans.length) missing.push('planes con perfil');
+    // Para el panel: qué sectores ya están en el celular de este técnico
+    res.on('finish', () => { markSynced(t.id, sectors).catch((e) => console.warn(`[tech-sync] ${e.message}`)); });
     res.json({
       data: {
         logo_url: t.logo_mime ? `/api/public/tech/logo/${t.id}?v=${new Date(t.logo_updated || 0).getTime()}` : null,
@@ -131,10 +131,7 @@ techPublicRouter.get('/me', techAuth, async (req: TechReq, res: Response) => {
         can_kits: !!t.can_kits, orgs,
         payment_methods: t.can_payments ? await payMethods(t.tenant_id) : [],
         name: t.name, isp: isp[0]?.name || '', support_phone: st?.support_phone || null, plans, antennas, missing,
-        sectors: sectors.map((x: any) => ({
-          name: x.name, ssid: x.ssid, kind: x.kind, tower: x.tower, latitude: x.latitude, longitude: x.longitude,
-          wifi_key_ubnt: x.wifi_key || st?.ubnt_wifi_key || '', wifi_key_mk: x.wifi_key || st?.mk_wifi_key || '',
-        })),
+        sectors,
       },
     });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
