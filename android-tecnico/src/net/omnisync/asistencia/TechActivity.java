@@ -314,14 +314,15 @@ public class TechActivity extends Activity implements LocationListener {
         if (!me.optString("isp").isEmpty()) { TextView t = para(me.optString("isp")); t.setGravity(Gravity.CENTER); }
         JSONArray miss = me.optJSONArray("missing");
         if (miss != null && miss.length() > 0) {
-            StringBuilder sb = new StringBuilder();
-            for (int i = 0; i < miss.length(); i++) sb.append(i > 0 ? ", " : "").append(miss.optString(i));
-            TextView w = para("⚠️ Al administrador le falta configurarte: " + sb + ". Hasta entonces no puedes registrar clientes.");
+            // El detalle (User Manager, rangos, planes) es interno: lo ve el admin en el panel.
+            TextView w = para("⚠️ Tu cuenta todavía no está lista para registrar clientes. Avísale al administrador.");
             w.setTextColor(Color.parseColor("#8a5300"));
         }
         button("Registrar cliente nuevo", true, v -> { resetDraft(); pickOrg(false); });
-        if (me.optBoolean("can_kits")) button("📦 Crear kit para un cliente", false, v -> { resetDraft(); pickOrg(true); });
-        button("📋 Mis kits", false, v -> myKits());
+        if (me.optBoolean("can_kits")) {
+            button("📦 Crear kit para un cliente", false, v -> { resetDraft(); pickOrg(true); });
+            button("📋 Mis kits", false, v -> myKits());
+        }
         if (me.optBoolean("can_payments")) {
             button("💵 Registrar pago", true, v -> payFind(null));
             button("📊 Mis pagos", false, v -> myPayments(null));
