@@ -259,8 +259,9 @@ techPublicRouter.post('/registrations/:id/report', techAuth, async (req: TechReq
 
 techPublicRouter.get('/registrations', techAuth, async (req: TechReq, res: Response) => {
   try {
+    // Solo lo que la app pinta: sin IP ni error interno (puede traer el usuario PPPoE)
     const { rows } = await pool.query(
-      `SELECT id, ref, status, client->>'first_name' AS first_name, client->>'last_name' AS last_name, plan_name, ip, created_at, online_at, last_error
+      `SELECT id, ref, status, client->>'first_name' AS first_name, client->>'last_name' AS last_name, plan_name, created_at, online_at
          FROM tech_registrations WHERE tech_id = $1 ORDER BY created_at DESC LIMIT 30`, [req.tech.id]);
     res.json({ data: { items: rows } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
