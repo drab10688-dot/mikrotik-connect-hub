@@ -162,6 +162,17 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
     enabled: open,
   });
   useEffect(() => { if (opt?.um?.device_id && !umDevice) setUmDevice(opt.um.device_id); }, [opt, umDevice]);
+  const detectUm = useMutation({
+    mutationFn: () => techsApi.detectUm(),
+    onSuccess: (r: any) => {
+      const n = r?.um_devices?.length || 0;
+      if (n) toast.success(`User Manager detectado en ${r.um_devices.map((d: any) => d.name).join(", ")}`);
+      else toast.warning(`Revisé ${r?.checked || 0} router(es) y ninguno tiene User Manager`);
+      if (r?.failed?.length) toast.error(`Sin respuesta: ${r.failed.join(", ")}`);
+      qc.invalidateQueries({ queryKey: ["techs-options"] });
+    },
+    onError: (e: any) => toast.error(e?.message || "No se pudo detectar"),
+  });
 
   const customer = opt?.um?.customers?.find((c: any) => c.login === f.um_customer);
   // Solo los perfiles asignados al customer; si no tiene, los que usan sus clientes (Danilo_Diaz usa los SRN de surandes)
@@ -288,13 +299,20 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
           <div className="grid gap-4 md:grid-cols-2">
             <div className="space-y-1.5">
               <Label>Router con User Manager</Label>
-              <Select value={umDevice || NONE} onValueChange={(v) => setUmDevice(v === NONE ? "" : v)}>
-                <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
-                <SelectContent>
-                  {(opt?.um_devices || []).map((d: any) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
-                  {!opt?.um_devices?.length && <SelectItem value={NONE} disabled>Ninguno detectado</SelectItem>}
-                </SelectContent>
-              </Select>
+              <div className="flex gap-2">
+                <Select value={umDevice || NONE} onValueChange={(v) => setUmDevice(v === NONE ? "" : v)}>
+                  <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
+                  <SelectContent>
+                    {(opt?.um_devices || []).map((d: any) => <SelectItem key={d.id} value={d.id}>{d.name}</SelectItem>)}
+                    {!opt?.um_devices?.length && <SelectItem value={NONE} disabled>Ninguno detectado</SelectItem>}
+                  </SelectContent>
+                </Select>
+                <Button type="button" variant="outline" disabled={detectUm.isPending} onClick={() => detectUm.mutate()}
+                  title="Revisa ahora los routers de este ISP">
+                  {detectUm.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <RotateCw className="h-4 w-4" />}
+                  <span className="ml-1">Detectar</span>
+                </Button>
+              </div>
             </div>
             <div className="space-y-1.5">
               <Label>Customer del técnico</Label>

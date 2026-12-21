@@ -7,6 +7,7 @@ import {
 } from '../lib/uisp';
 import { umCatalog, umDevices, parseRanges } from '../lib/user-manager';
 import { runRegistration } from '../lib/tech-register';
+import { detectTenantUm } from '../lib/um-backup';
 
 /**
  * Panel (admin del ISP): conexión con UISP y técnicos que registran clientes
@@ -79,13 +80,22 @@ techsRouter.get('/options', async (req: AuthRequest, res: Response) => {
       out.errors.push('Falta la conexión con UISP: sin ella no se ven organizaciones ni planes');
     }
     out.um_devices = await umDevices(t);
-    if (!out.um_devices.length) out.errors.push('No hay ningún router con User Manager detectado (Respaldos y cambios lo detecta una vez al día)');
+    if (!out.um_devices.length) out.errors.push('No hay ningún router con User Manager detectado: pulsa "Detectar" junto al router');
     const wanted = String(req.query.um_device_id || out.um_devices[0]?.id || '');
     if (wanted && out.um_devices.some((d: any) => d.id === wanted)) {
       try { out.um = { device_id: wanted, ...(await umCatalog(wanted)) }; }
       catch (e: any) { out.errors.push(`User Manager: ${e.message}`); }
     }
     res.json({ data: out });
+  } catch (e) { fail(res, e); }
+});
+
+// Revisa ya los routers del ISP en busca de User Manager (sin esperar la revisión diaria)
+techsRouter.post('/detect-um', async (req: AuthRequest, res: Response) => {
+  const t = tenantOf(req, res); if (!t) return;
+  try {
+    const r = await detectTenantUm(t);
+    res.json({ data: { ...r, um_devices: await umDevices(t) } });
   } catch (e) { fail(res, e); }
 });
 

@@ -250,6 +250,26 @@ async function alertFailure(r: any, error: string, s: RouterConfigSettings) {
   if (r.wa && r.tenant_id) await notifyAdmin(r.tenant_id, msg).catch(() => undefined);
 }
 
+/** Detecta ahora el User Manager en los routers activos de un ISP (botón "Detectar" del panel). */
+export async function detectTenantUm(tenantId: string): Promise<{ checked: number; failed: string[] }> {
+  const { rows } = await pool.query(
+    `SELECT id, name FROM mikrotik_devices WHERE tenant_id = $1 AND host IS NOT NULL AND status = 'active'::device_status`,
+    [tenantId]
+  );
+  const failed: string[] = [];
+  await Promise.all(rows.map(async (r) => {
+    try {
+      const det = await detectUserManager(await getDeviceConfig(pool, r.id));
+      await pool.query(
+        `INSERT INTO um_backup_state (mikrotik_id, has_um, checked_at) VALUES ($1, $2, now())
+         ON CONFLICT (mikrotik_id) DO UPDATE SET has_um = $2, checked_at = now()`,
+        [r.id, det.has]
+      );
+    } catch { failed.push(r.name); }
+  }));
+  return { checked: rows.length - failed.length, failed };
+}
+
 let running = false;
 
 /** Cada 15 min (con los respaldos de configuración): diario a la hora elegida. */

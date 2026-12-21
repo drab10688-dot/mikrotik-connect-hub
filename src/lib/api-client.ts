@@ -480,6 +480,7 @@ export const techsApi = {
   testUisp: async () => unwrapData<any>(await apiPost<any>('/techs/uisp/test', {})),
   options: async (umDeviceId?: string) =>
     unwrapData<any>(await apiGet<any>(`/techs/options${umDeviceId ? `?um_device_id=${encodeURIComponent(umDeviceId)}` : ''}`)),
+  detectUm: async () => unwrapData<any>(await apiPost<any>('/techs/detect-um', {})),
   list: async () => unwrapArray<any>(await apiGet<any>('/techs')),
   create: async (data: any) => unwrapData<any>(await apiPost<any>('/techs', data)),
   update: async (id: string, data: any) => unwrapData<any>(await apiPut<any>(`/techs/${id}`, data)),
