@@ -33,7 +33,7 @@ interface EditDeviceDialogProps {
     host: string;
     direct_host?: string | null;
     username: string;
-    password: string;
+    password?: string;
     port: number;
     version: string;
     vpn_peer_id?: string | null;
@@ -55,7 +55,7 @@ export const EditDeviceDialog = ({ device, canDelete = false, onDeleted }: EditD
     name: device.name,
     host: device.host,
     username: device.username,
-    password: device.password,
+    password: "",
     port: device.port,
     version: device.version,
     vpn_peer_id: device.vpn_peer_id || null as string | null,
@@ -68,7 +68,7 @@ export const EditDeviceDialog = ({ device, canDelete = false, onDeleted }: EditD
         name: device.name,
         host: device.host,
         username: device.username,
-        password: device.password,
+        password: "",
         port: device.port,
         version: device.version,
         vpn_peer_id: device.vpn_peer_id || null,
@@ -215,7 +215,7 @@ export const EditDeviceDialog = ({ device, canDelete = false, onDeleted }: EditD
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor={`password-${device.id}`}>Contraseña</Label>
-                  <Input id={`password-${device.id}`} type="password" placeholder="••••••••" value={formData.password} onChange={(e) => setFormData({ ...formData, password: e.target.value })} required />
+                  <Input id={`password-${device.id}`} type="password" placeholder="Déjala vacía para no cambiarla" autoComplete="new-password" value={formData.password} onChange={(e) => setFormData({ ...formData, password: e.target.value })} />
                 </div>
               </div>
               <div className="grid grid-cols-2 gap-4">

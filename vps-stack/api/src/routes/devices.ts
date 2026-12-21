@@ -96,6 +96,13 @@ const classifyMikrotikError = (error: unknown): ConnectionDiagnostic => {
 };
 
 
+/** La clave del router nunca sale al navegador: solo se indica si está guardada. */
+const noSecret = (d: any) => {
+  if (!d) return d;
+  const { password, ...rest } = d;
+  return { ...rest, password_set: !!password };
+};
+
 // List devices user has access to
 devicesRouter.get('/', async (req: AuthRequest, res: Response) => {
   try {
@@ -138,7 +145,7 @@ devicesRouter.get('/', async (req: AuthRequest, res: Response) => {
         );
 
 
-    res.json({ data: filtered });
+    res.json({ data: filtered.map(noSecret) });
 
   } catch (error) {
     console.error('Error listing devices:', error);
@@ -463,7 +470,7 @@ devicesRouter.post('/', requireRole('super_admin', 'admin'), async (req: AuthReq
       [req.userId, rows[0].id]
     );
 
-    res.status(201).json({ data: rows[0] });
+    res.status(201).json({ data: noSecret(rows[0]) });
   } catch (error) {
     console.error('Error adding device:', error);
     res.status(500).json({ error: 'Error al agregar dispositivo' });
@@ -599,6 +606,8 @@ devicesRouter.put('/:id', requireRole('super_admin', 'admin'), async (req: AuthR
 
     for (const field of allowedFields) {
       if (fields[field] === undefined) continue;
+      // Clave vacía = se deja la que ya está guardada (el panel ya no la recibe)
+      if (field === 'password' && (fields.password === null || fields.password === '')) continue;
 
       if (field === 'status') {
         const validStatuses = ['active', 'pending', 'rejected'];
@@ -683,7 +692,7 @@ devicesRouter.put('/:id', requireRole('super_admin', 'admin'), async (req: AuthR
       }
     }
 
-    res.json({ data: rows[0] });
+    res.json({ data: noSecret(rows[0]) });
   } catch (error) {
     console.error('Error updating device:', error);
     res.status(500).json({ error: 'Error al actualizar dispositivo' });

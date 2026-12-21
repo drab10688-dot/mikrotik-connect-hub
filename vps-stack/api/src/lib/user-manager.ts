@@ -108,6 +108,21 @@ export function withUmLock<T>(deviceId: string, fn: () => Promise<T>): Promise<T
 
 const strip = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '');
 
+/**
+ * Usuario con el ID del cliente del CRM al final, como los que ya hay:
+ * "Jhonatan Camilo" + "Guerra López" + 709 → "Jhonatan_Camilo_Guerra709".
+ * Si ya existe (no debería, el ID es único) se agrega una letra: …709b.
+ */
+export function makeUsernameWithId(first: string, last: string, clientId: number | string, taken: Set<string>): string {
+  const word = (w: string) => { const x = strip(w); return x ? x[0].toUpperCase() + x.slice(1) : ''; };
+  const names = first.split(/\s+/).map(word).filter(Boolean).slice(0, 2);
+  const lastName = last.split(/\s+/).map(word).filter(Boolean)[0];
+  const base = [...(names.length ? names : ['Cliente']), ...(lastName ? [lastName] : [])].join('_').slice(0, 40) + String(clientId);
+  if (!taken.has(base)) return base;
+  for (const suf of 'bcdefghijk') if (!taken.has(base + suf)) return base + suf;
+  return `${base}_${Date.now() % 1000}`;
+}
+
 /** "José Pérez" → "jose.perez" (sin repetir uno existente: jose.perez2…). */
 export function makeUsername(first: string, last: string, taken: Set<string>): string {
   const f = strip(first.split(/\s+/)[0] || '') || 'cliente';
@@ -148,11 +163,31 @@ export async function umState(deviceId: string): Promise<UmState> {
   return { usernames, ips, exists: (u) => usernames.has(u.toLowerCase()) };
 }
 
-export async function umCreateUser(deviceId: string, o: { customer: string; username: string; password: string; ip: string; profile: string; comment?: string }) {
+/** Texto sin tildes, ñ ni símbolos raros (el User Manager v6 falla con ellos). */
+export const umText = (s: unknown, max = 80) => String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/ñ/g, 'n').replace(/Ñ/g, 'N').replace(/[^A-Za-z0-9 @._#,\-+]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
+
+export interface UmPrivate { first?: string; last?: string; phone?: string; email?: string; location?: string }
+
+export async function umCreateUser(deviceId: string, o: { customer: string; username: string; password: string; ip: string; profile: string; comment?: string; info?: UmPrivate }) {
   const run = runner(await getDeviceConfig(pool, deviceId));
   const body: Record<string, unknown> = { customer: o.customer, username: o.username, password: o.password, 'ip-address': o.ip };
-  if (o.comment) body.comment = o.comment.slice(0, 120);
+  if (o.comment) body.comment = umText(o.comment, 120);
   await run('/rest/tool/user-manager/user/add', 'POST', body, 30_000);
+  // "Información privada" aparte: si el router rechaza algún campo, el usuario igual queda creado
+  if (o.info) {
+    const i = o.info;
+    const priv: Record<string, string> = {};
+    if (umText(i.first)) priv['first-name'] = umText(i.first);
+    if (umText(i.last)) priv['last-name'] = umText(i.last);
+    if (umText(i.phone, 40)) priv.phone = umText(i.phone, 40);
+    if (umText(i.email, 120)) priv.email = umText(i.email, 120);
+    if (umText(i.location, 120)) priv.location = umText(i.location, 120);
+    if (Object.keys(priv).length) {
+      await run('/rest/tool/user-manager/user/set', 'POST', { numbers: o.username, ...priv }, 30_000)
+        .catch((e: any) => console.warn(`[user-manager] información privada de ${o.username}: ${e?.message || e}`));
+    }
+  }
   await umActivateProfile(deviceId, o.customer, o.username, o.profile);
 }
 

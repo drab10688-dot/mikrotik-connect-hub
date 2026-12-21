@@ -3,7 +3,7 @@ import { pool } from './db';
 import { getUispConn, crm, nms, sealSecret, unsealSecret, UispConn } from './uisp';
 import { seal as sealKit } from './kit-seal';
 import {
-  parseRanges, withUmLock, makeUsername, makePassword, nextFreeIp, umState, umCreateUser, umActivateProfile, umUserProfile,
+  parseRanges, withUmLock, makeUsername, makeUsernameWithId, makePassword, nextFreeIp, umState, umCreateUser, umActivateProfile, umUserProfile,
 } from './user-manager';
 
 /**
@@ -19,7 +19,8 @@ import {
  */
 
 export type StepName = 'um' | 'crm_client' | 'crm_service' | 'nms_device' | 'docs';
-export const STEPS: StepName[] = ['um', 'crm_client', 'crm_service', 'nms_device', 'docs'];
+// Primero el cliente en el CRM: su ID va al final del usuario PPPoE (Nombre_Apellido709)
+export const STEPS: StepName[] = ['crm_client', 'um', 'crm_service', 'nms_device', 'docs'];
 
 export const newRef = () => 'T-' + crypto.randomBytes(4).toString('hex').slice(0, 6).toUpperCase();
 
@@ -69,13 +70,19 @@ async function stepUm(r: any, c: UispConn | null) {
     for (const p of pend) used.add(p.ip);
     const ip = r.ip && !used.has(r.ip) ? r.ip : nextFreeIp(ranges.ranges, used);
     if (!ip) throw new Error(`Se acabaron las IP libres en ${r.ip_ranges}: amplía los rangos del técnico`);
-    const username = r.pppoe_user && !st.exists(r.pppoe_user) ? r.pppoe_user : makeUsername(r.client.first_name || '', r.client.last_name || '', st.usernames);
+    const username = r.pppoe_user && !st.exists(r.pppoe_user) ? r.pppoe_user
+      : r.crm_client_id ? makeUsernameWithId(r.client.first_name || '', r.client.last_name || '', r.crm_client_id, st.usernames)
+      : makeUsername(r.client.first_name || '', r.client.last_name || '', st.usernames);
     const password = unsealSecret(r.pppoe_pass_enc) || makePassword();
     await pool.query(`UPDATE tech_registrations SET pppoe_user = $2, pppoe_pass_enc = $3, ip = $4 WHERE id = $1`,
       [r.id, username, sealSecret(password), ip]);
     await umCreateUser(r.um_device_id, {
       customer: r.um_customer, username, password, ip, profile: r.profile,
-      comment: `Omnisync ${r.ref} · ${r.tech_name || ''}`,
+      comment: `Omnisync ${r.ref} - ${r.tech_name || ''}${r.crm_client_id ? ` - CRM ${r.crm_client_id}` : ''}${r.client?.cedula ? ` - CC ${r.client.cedula}` : ''}`,
+      info: {
+        first: r.client?.first_name, last: r.client?.last_name, phone: r.client?.phone, email: r.client?.email,
+        location: [r.client?.address, r.client?.city].filter(Boolean).join(', '),
+      },
     });
     return `${username} · ${ip} · ${r.profile}`;
   });
@@ -269,7 +276,7 @@ export async function runRegistration(id: string): Promise<RunResult> {
       if (r.steps?.[step]?.ok) continue;
       if (waitsForAntenna(r, step)) continue;
       // Sin usuario PPPoE no se sigue: la IP es la base de lo demás
-      if (step !== 'um' && !r.steps?.um?.ok && !r.pppoe_user) break;
+      if (step !== 'um' && step !== 'crm_client' && !r.steps?.um?.ok && !r.pppoe_user) break;
       try {
         let info: string;
         if (step === 'um') info = await stepUm(r, c);
@@ -282,7 +289,7 @@ export async function runRegistration(id: string): Promise<RunResult> {
         }
         await setStep(id, step, true, info);
         r.steps = { ...(r.steps || {}), [step]: { ok: true, info } };
-        if (step === 'um') Object.assign(r, await load(id));
+        if (step === 'um' || step === 'crm_client') Object.assign(r, await load(id));
       } catch (e: any) {
         const msg = String(e?.message || e).replace(/^MikroTik API error: /, '').slice(0, 400);
         await setStep(id, step, false, msg);
