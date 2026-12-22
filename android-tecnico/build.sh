@@ -14,7 +14,7 @@ VERSION_NAME="${VERSION_NAME:-1.5.0}"
 EXE=""; [ -f "$BT/aapt2.exe" ] && EXE=".exe"
 BAT=""; [ -f "$BT/d8.bat" ] && BAT=".bat"
 A=../android-asistencia
-SHARED="Antenna AirOsAntenna MikroAntenna Draw Net"
+SHARED="Antenna AirOsAntenna MikroAntenna Draw Net Safe"
 APP_ID="${APP_ID:-net.omnisync.tecnico}"
 APP_NAME="${APP_NAME:-Omnisync Técnico}"
 OUT="${OUT:-../public/descargas/omnisync-tecnico.apk}"

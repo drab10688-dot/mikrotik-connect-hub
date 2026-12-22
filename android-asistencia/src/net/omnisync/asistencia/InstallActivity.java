@@ -167,16 +167,18 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     private static final long KEEP_MS = 7L * 24 * 3600 * 1000;
 
     private void saveKit(String c, JSONObject k) {
-        getSharedPreferences("kit", MODE_PRIVATE).edit()
-                .putString("code", c).putString("json", k.toString()).putLong("at", System.currentTimeMillis()).apply();
+        android.content.SharedPreferences sp = getSharedPreferences("kit", MODE_PRIVATE);
+        sp.edit().putString("code", c).putLong("at", System.currentTimeMillis()).apply();
+        Safe.put(sp, "json", k.toString());   // trae claves: va cifrado
     }
 
     private JSONObject savedKit(String c) {
         android.content.SharedPreferences sp = getSharedPreferences("kit", MODE_PRIVATE);
         String sc = sp.getString("code", null);
-        if (sc == null || System.currentTimeMillis() - sp.getLong("at", 0) > KEEP_MS) return null;
+        if (sc == null) return null;
+        if (System.currentTimeMillis() - sp.getLong("at", 0) > KEEP_MS) { forgetKit(); return null; }
         if (c != null && !c.equals(sc)) return null;
-        try { return new JSONObject(sp.getString("json", "{}")); } catch (Exception e) { return null; }
+        try { return new JSONObject(Safe.get(sp, "json")); } catch (Exception e) { return null; }
     }
 
     private String savedCode() {
@@ -766,6 +768,12 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
     private void writeConfig(String ssid, String key) throws Exception {
         JSONObject p = pppWritten ? null : kitPppoe();
         if (ssid == null && p == null) return;
+        // Junto con el PPPoE, la antena toma el nombre del usuario; la clave NV2 va aparte de la WPA2
+        String name = p != null ? p.optString("user").trim().replaceAll("[^A-Za-z0-9._-]+", "_") : null;
+        if (antenna instanceof MikroAntenna) {
+            ((MikroAntenna) antenna).deviceName = name;
+            ((MikroAntenna) antenna).nv2Key = ssid != null && chosenSector != null ? chosenSector.optString("nv2_key", "") : null;
+        } else if (antenna instanceof AirOsAntenna) ((AirOsAntenna) antenna).deviceName = name;
         antenna.configure(ssid, key, p != null ? p.optString("user") : null, p != null ? p.optString("pass") : null);
         if (p != null) pppWritten = true;
     }

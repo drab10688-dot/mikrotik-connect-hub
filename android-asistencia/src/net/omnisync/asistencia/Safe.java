@@ -15,8 +15,8 @@ import javax.crypto.SecretKey;
 import javax.crypto.spec.GCMParameterSpec;
 
 /**
- * Sesión y datos del técnico (sectores, claves, acceso a antenas) cifrados con
- * AES-GCM. La llave vive en el Android Keystore: no sale del celular ni la app la ve.
+ * Datos que quedan en el celular (sesión y sectores del técnico, kit del cliente)
+ * cifrados con AES-GCM. La llave vive en el Android Keystore: no sale del celular ni la app la ve.
  */
 final class Safe {
     private static final String ALIAS = "omnisync_tecnico";
@@ -36,8 +36,10 @@ final class Safe {
     }
 
     /** Guarda cifrado. Si el celular no puede cifrar, no guarda nada. */
-    static void put(Context c, String name, String value) {
-        SharedPreferences.Editor e = prefs(c).edit().remove(name);
+    static void put(Context c, String name, String value) { put(prefs(c), name, value); }
+
+    static void put(SharedPreferences p, String name, String value) {
+        SharedPreferences.Editor e = p.edit().remove(name);
         try {
             Cipher x = Cipher.getInstance("AES/GCM/NoPadding");
             x.init(Cipher.ENCRYPT_MODE, key());
@@ -49,10 +51,11 @@ final class Safe {
         e.apply();
     }
 
-    static String get(Context c, String name) {
-        SharedPreferences p = prefs(c);
+    static String get(Context c, String name) { return get(prefs(c), name); }
+
+    static String get(SharedPreferences p, String name) {
         String plain = p.getString(name, null);
-        if (plain != null) { put(c, name, plain); return plain; }   // versiones anteriores lo guardaban sin cifrar
+        if (plain != null) { put(p, name, plain); return plain; }   // versiones anteriores lo guardaban sin cifrar
         String v = p.getString(name + "_c", null);
         if (v == null) return null;
         try {

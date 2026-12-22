@@ -252,12 +252,18 @@ final class MikroAntenna implements Antenna {
         return id;
     }
 
-    /** Solo el PPPoE (lo único que la app cambia además del sector). Null si RouterOS no muestra la clave. */
+    /** El PPPoE y los nombres del equipo (lo que la app cambia además del sector). Null si RouterOS no muestra la clave. */
     @Override
     public String backup() throws Exception {
         Map<String, String> pc = pppoeClient();
         if (pc == null || !pc.containsKey("password")) return null;
-        return pc.get(".id") + "\n" + val(pc, "user", "") + "\n" + pc.get("password") + "\n" + val(pc, "disabled", "false");
+        String identity = "", radio = "";
+        try {
+            List<Map<String, String>> i = cmd("/system/identity/print");
+            if (!i.isEmpty()) identity = val(i.get(0), "name", "");
+            for (Map<String, String> w : cmd("/interface/wireless/print")) if (String.valueOf(wlan).equals(w.get(".id"))) radio = val(w, "radio-name", "");
+        } catch (Exception ignored) { }
+        return pc.get(".id") + "\n" + val(pc, "user", "") + "\n" + pc.get("password") + "\n" + val(pc, "disabled", "false") + "\n" + identity + "\n" + radio;
     }
 
     @Override
@@ -268,5 +274,8 @@ final class MikroAntenna implements Antenna {
         try { link(); } catch (Exception e) { login(); }
         cmd("/interface/pppoe-client/set", "=.id=" + p[0], "=user=" + p[1], "=password=" + p[2],
                 "=disabled=" + ("true".equals(p[3]) ? "yes" : "no"));
+        if (p.length < 6) return;
+        try { if (!p[4].isEmpty()) cmd("/system/identity/set", "=name=" + p[4]); } catch (Exception ignored) { }
+        try { if (!p[5].isEmpty()) cmd("/interface/wireless/set", "=.id=" + wlan, "=radio-name=" + p[5]); } catch (Exception ignored) { }
     }
 }

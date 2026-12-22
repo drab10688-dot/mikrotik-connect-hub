@@ -455,7 +455,7 @@ installPublicRouter.get('/:code', async (req: Request, res: Response) => {
     const generalKey = (ubnt ? s?.ubnt_wifi_key : s?.mk_wifi_key) || '';
     // Sectores sin técnico asignado los ven todos; los asignados, solo los kits de esos técnicos
     const { rows: sectors } = await pool.query(
-      `SELECT name, ssid, wifi_key, tower, latitude, longitude, azimuth FROM install_sectors
+      `SELECT name, ssid, wifi_key, nv2_key, tower, latitude, longitude, azimuth FROM install_sectors
         WHERE tenant_id IS NOT DISTINCT FROM $1 AND enabled AND kind = $2
           AND $3::uuid = ANY(tech_ids)
         ORDER BY tower NULLS LAST, name`,
@@ -467,7 +467,7 @@ installPublicRouter.get('/:code', async (req: Request, res: Response) => {
         ...base, antenna,
         require_gps: !!kit.require_gps,
         pppoe: kit.pppoe_user && pass ? { user: kit.pppoe_user, pass } : null,
-        sectors: sectors.map((r: any) => ({ ...r, wifi_key: r.wifi_key || generalKey })),
+        sectors: sectors.map((r: any) => ({ ...r, wifi_key: r.wifi_key || generalKey, nv2_key: ubnt ? '' : r.nv2_key || s?.mk_nv2_key || '' })),
       },
     });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
