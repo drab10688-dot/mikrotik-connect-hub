@@ -8,7 +8,7 @@ import { techOrgs, findPlan } from '../lib/tech-orgs';
 import { sectorsByTech, markSynced } from '../lib/tech-sectors';
 import { createClientKit, cleanKitClient, EMAIL_RE } from '../lib/tech-register';
 import { newRef, runRegistration } from '../lib/tech-register';
-import { pppoeOnline, pppoeTrace, notifyIsp, notifyIspPhoto, settingsRow } from './install';
+import { pppoeOnline, pppoeTrace, notifyIsp, notifyIspPhoto, settingsRow, saveTechError } from './install';
 
 /**
  * API de la app "Omnisync Técnico" (/api/public/tech). El técnico entra con
@@ -300,7 +300,7 @@ techPublicRouter.get('/clients', techAuth, async (req: TechReq, res: Response) =
     const q = str(req.query.q, 60);
     if (q.length < 3) return res.status(400).json({ error: 'Escribe al menos 3 letras o números' });
     const c = await getUispConn(req.tech.tenant_id);
-    if (!c?.crmKey) return res.status(400).json({ error: 'Falta la conexión con UISP' });
+    if (!c?.crmKey) return res.status(500).json({ error: 'Falta la conexión con UISP' });
     const orgs = new Set(payOrgs(req.tech));
     const found = new Map<number, any>();
     if (/^[0-9A-Za-z-]+$/.test(q)) {
@@ -334,7 +334,7 @@ techPublicRouter.post('/payments', techAuth, async (req: TechReq, res: Response)
     const method = methods.find((m) => m.id === methodId);
     if (!method) return res.status(400).json({ error: 'Escoge el medio de pago' });
     const c = await getUispConn(t.tenant_id);
-    if (!c?.crmKey) return res.status(400).json({ error: 'Falta la conexión con UISP' });
+    if (!c?.crmKey) return res.status(500).json({ error: 'Falta la conexión con UISP' });
     const cl = await crm(c, 'GET', `/clients/${clientId}`);
     if (!payOrgs(t).includes(Number(cl?.organizationId))) return res.status(403).json({ error: 'Ese cliente no es de tus organizaciones' });
     // Mismo cliente, mismo valor, mismo técnico en los últimos 3 minutos: es el mismo pago enviado dos veces
@@ -381,7 +381,7 @@ techPublicRouter.get('/payments/:ref/pdf', techAuth, async (req: TechReq, res: R
     const { rows } = await pool.query(`SELECT crm_payment_id FROM tech_payments WHERE ref = $1 AND tech_id = $2`, [str(req.params.ref, 20), req.tech.id]);
     if (!rows[0]?.crm_payment_id) return res.status(404).json({ error: 'No encontré ese pago' });
     const c = await getUispConn(req.tech.tenant_id);
-    if (!c?.crmKey) return res.status(400).json({ error: 'Falta la conexión con UISP' });
+    if (!c?.crmKey) return res.status(500).json({ error: 'Falta la conexión con UISP' });
     const r = await fetch(`${c.baseUrl}/crm/api/v1.0/payments/${Number(rows[0].crm_payment_id)}/pdf`,
       { headers: { 'X-Auth-App-Key': c.crmKey }, signal: AbortSignal.timeout(30_000) });
     if (!r.ok) return res.status(r.status === 404 ? 404 : 502).json({ error: r.status === 404 ? 'El pago ya no está en el CRM' : 'El CRM no entregó el soporte' });
@@ -455,7 +455,16 @@ techPublicRouter.post('/kits', techAuth, async (req: TechReq, res: Response) => 
     if (out.error) notifyIsp(t.tenant_id, `⚠️ Kit de ${t.name} para ${c.first_name} ${c.last_name} (${out.ref}) quedó incompleto: ${out.error}. Revísalo en Omnisync → Técnicos.`).catch(() => undefined);
     const { rows: isp } = await pool.query(`SELECT name FROM tenants WHERE id = $1`, [t.tenant_id]);
     res.json({ data: { code: out.kit?.code || null, ref: out.ref, ok: !out.error, client: `${c.first_name} ${c.last_name}`, phone: c.phone, isp: isp[0]?.name || '' } });
-  } catch (e: any) { res.status(400).json({ error: e.message }); }
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
+});
+
+/** Fallas de la app: el técnico solo ve el código; el detalle queda en Kits → Referencias. */
+techPublicRouter.post('/errors', techAuth, async (req: TechReq, res: Response) => {
+  try {
+    if (tooMany(`err|${req.tech.id}`, 60)) return res.status(429).json({ error: 'Demasiados avisos' });
+    if (!(await saveTechError(req.tech, req.body || {}))) return res.status(400).json({ error: 'Código inválido' });
+    res.json({ data: { ok: true } });
+  } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
 techPublicRouter.get('/kits', techAuth, async (req: TechReq, res: Response) => {

@@ -353,6 +353,7 @@ public class TechActivity extends Activity implements LocationListener {
 
     /** Encabezado de color con logo, título y subtítulo; abajo, los pasos del registro. */
     private void screen(int step, String t, String sub) {
+        screenTitle = t;
         stopAiming();
         busy = false;
         boxes.clear();
@@ -396,12 +397,39 @@ public class TechActivity extends Activity implements LocationListener {
 
     private void bg(Runnable r) { new Thread(r).start(); }
 
-    private static String msgOf(Exception e) {
-        if (e instanceof Net.ApiError) return e.getMessage();
-        if (e instanceof java.net.UnknownHostException || e instanceof java.net.ConnectException || e instanceof java.net.SocketTimeoutException)
-            return "No hay internet. Revisa los datos móviles y vuelve a intentar.";
-        return e.getMessage() != null ? e.getMessage() : "Algo no salió bien";
+    /** Texto para el técnico. Lo interno (error del servidor o de la app) va al panel con un código. */
+    private String msgOf(Exception e) {
+        if (e instanceof Net.ApiError && ((Net.ApiError) e).code < 500) return e.getMessage();
+        if (e instanceof java.io.IOException) return "No hay internet o se cortó la conexión. Revisa los datos móviles y vuelve a intentar.";
+        return "Algo no salió bien. Avísale al administrador." + codeOf("app", String.valueOf(e.getMessage()));
     }
+
+    /** Manda el detalle técnico al panel y devuelve la línea con el código de error. */
+    private String codeOf(String reason, String detail) {
+        JSONObject x = new JSONObject();
+        try {
+            if (brand != null) x.put("brand", brand);
+            if (sectorName != null) x.put("sector", sectorName);
+            if (signal != null) x.put("signal", signal);
+            if (!macs.isEmpty()) x.put("macs", new JSONArray(macs));
+            String cl = (client.optString("first_name") + " " + client.optString("last_name")).trim();
+            if (!cl.isEmpty()) x.put("client", cl);
+        } catch (Exception ignored) { }
+        return "\n\nCódigo de error: " + TechErrors.add(this, reason, screenTitle, detail, x);
+    }
+
+    private String antennaMsg(String reason, String detail) {
+        String t;
+        switch (reason) {
+            case "antena-no-encontrada": t = "No encontramos la antena. Revisa que esté encendida, que el cable vaya al puerto WAN del router y que el celular esté en ese WiFi."; break;
+            case "antena-acceso": t = "Encontramos la antena, pero no nos dejó entrar. Avísale al administrador."; break;
+            case "escaneo": t = "La antena no pudo buscar las redes. Intenta de nuevo."; break;
+            default: t = "No se pudo configurar la antena. Intenta de nuevo.";
+        }
+        return t + codeOf(reason, detail);
+    }
+
+    private volatile String screenTitle = "";
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -490,10 +518,11 @@ public class TechActivity extends Activity implements LocationListener {
             try {
                 JSONObject r = Net.tech("GET", "/me", null, token, 30000);
                 saveMe(r);
+                TechErrors.flush(this);
                 syncLogo(r.isNull("logo_url") ? null : r.optString("logo_url", null));
                 ui.post(() -> { me = r; home(); });
             } catch (Net.ApiError e) {
-                final String m = e.getMessage();
+                final String m = msgOf(e);
                 ui.post(() -> { if (e.code == 401) endSession(m); else homeOffline(m); });
             } catch (Exception e) {
                 final String m = msgOf(e);
@@ -634,6 +663,7 @@ public class TechActivity extends Activity implements LocationListener {
             try {
                 final JSONObject r = Net.tech("GET", "/me", null, token, 20000);
                 saveMe(r);
+                TechErrors.flush(this);
                 final boolean changed = r.optBoolean("can_payments") != me.optBoolean("can_payments")
                         || r.optBoolean("can_kits") != me.optBoolean("can_kits")
                         || !r.optString("name").equals(me.optString("name"));
@@ -884,8 +914,8 @@ public class TechActivity extends Activity implements LocationListener {
                     }
                 });
             } catch (Exception e) {
-                final String m = e.getMessage();
-                ui.post(() -> error(msg, m != null ? m : "No se pudieron cargar tus kits"));
+                final String m = msgOf(e);
+                ui.post(() -> error(msg, m));
             }
         });
     }
@@ -1104,21 +1134,26 @@ public class TechActivity extends Activity implements LocationListener {
         final List<JSONObject> list = candidates();
         bg(() -> {
             StringBuilder tried = new StringBuilder();
+            String reason = "antena-no-encontrada";
+            int own = me.optJSONArray("antennas") != null ? me.optJSONArray("antennas").length() : 0, n = 0;
             Antenna ant = null;
             String br = null;
             for (JSONObject a : list) {
+                n++;
                 if (a == null) continue;
                 boolean mk = "mikrotik".equals(a.optString("brand"));
                 Antenna c = makeAntenna(a);
                 try { c.login(); ant = c; antCfg = a; br = mk ? "mikrotik" : "ubiquiti"; break; }
                 catch (Exception e) {
                     if (c instanceof MikroAntenna) ((MikroAntenna) c).close();
+                    // Respondió en una de sus IP pero no dejó entrar (clave o API apagada)
+                    if (n <= own && e instanceof Antenna.Fail && ((Antenna.Fail) e).reason.equals("antena-acceso")) reason = "antena-acceso";
                     tried.append(mk ? "MikroTik " : "Ubiquiti ").append(a.optString("ip")).append(": ").append(e.getMessage()).append("\n");
                 }
             }
             if (ant == null) {
-                final String t = tried.toString();
-                ui.post(() -> error(msg, "No encontré la antena o no aceptó la clave.\n\n" + t));
+                final String t = antennaMsg(reason, (own == 0 ? "El técnico no tiene datos de antena en el panel.\n" : "") + tried.toString().trim());
+                ui.post(() -> error(msg, t));
                 return;
             }
             antenna = ant; brand = br;
@@ -1235,10 +1270,10 @@ public class TechActivity extends Activity implements LocationListener {
                     showNetworks(seen);
                 });
             } catch (Exception e) {
-                final String m = e.getMessage();
+                final String m = antennaMsg("escaneo", e.getMessage());
                 ui.post(() -> {
                     if (msg.getParent() != box) return;
-                    error(msg, "No se pudo escanear: " + m);
+                    error(msg, m);
                     button("Intentar de nuevo", true, v -> scanScreen());
                     button("Atrás", false, v -> antennaInfo());
                 });
@@ -1336,8 +1371,8 @@ public class TechActivity extends Activity implements LocationListener {
                 linked = false; signal = null;
                 ui.post(this::aimScreen);
             } catch (Exception e) {
-                final String m = e.getMessage();
-                ui.post(() -> { antennaInfo(); banner("⚠️ No se pudo configurar: " + m, RED, Color.parseColor("#fde8e7")); });
+                final String m = antennaMsg("configurar", "Red " + ssid + ": " + e.getMessage());
+                ui.post(() -> { antennaInfo(); banner("⚠️ " + m, RED, Color.parseColor("#fde8e7")); });
             }
         });
     }
@@ -1751,7 +1786,7 @@ public class TechActivity extends Activity implements LocationListener {
                 ui.post(() -> { msg.setText(""); share(payText(r), u, whatsapp); });
             } catch (Exception e) {
                 final String m = msgOf(e);
-                ui.post(() -> { error(msg, m + ". Se envía solo el texto."); share(payText(r), null, whatsapp); });
+                ui.post(() -> { error(msg, m + "\nSe envía solo el texto."); share(payText(r), null, whatsapp); });
             }
         });
     }

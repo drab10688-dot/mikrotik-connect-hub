@@ -70,6 +70,6 @@ final class Safe {
 
     /** Cerrar sesión: se va el acceso y también los sectores y claves guardados. */
     static void clear(Context c) {
-        prefs(c).edit().remove("token").remove("token_c").remove("me").remove("me_c").apply();
+        prefs(c).edit().remove("token").remove("token_c").remove("me").remove("me_c").remove("errors").remove("errors_c").apply();
     }
 }

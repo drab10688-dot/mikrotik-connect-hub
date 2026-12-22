@@ -110,6 +110,8 @@ final class MikroAntenna implements Antenna {
         try {
             sock.connect(new InetSocketAddress(host, port), 6000);
         } catch (Exception e) {
+            if (String.valueOf(e.getMessage()).contains("ECONNREFUSED"))
+                throw new Fail("antena-acceso", "Hay un equipo en " + host + ", pero la API de MikroTik (puerto " + port + ") está apagada: actívala en IP → Services → api");
             throw new Fail("antena-no-encontrada", "Sin respuesta de la API de MikroTik en " + host + ":" + port + " (" + e.getMessage() + ")");
         }
         sock.setSoTimeout(20000);

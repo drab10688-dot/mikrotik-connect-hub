@@ -373,7 +373,8 @@ installRouter.delete('/align/:id', async (req: AuthRequest, res: Response) => {
 installRouter.get('/refs', async (req: AuthRequest, res: Response) => {
   try {
     const q = String(req.query.q || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-    const ref = q ? (q.startsWith('R') ? `R-${q.slice(1)}` : `R-${q}`) : null;
+    // R-XXXX (cliente) o E-XXXXX (técnico), con o sin la letra
+    const ref = !q ? null : q.length === 6 && q.startsWith('E') ? `E-${q.slice(1)}` : q.length === 5 && !q.startsWith('R') ? `E-${q}` : q.length > 4 && q.startsWith('R') ? `R-${q.slice(1)}` : `R-${q}`;
     const { rows } = await pool.query(
       `SELECT ref, kind, code, client_name, pppoe_user, step, reason, detail, data, created_at
          FROM install_refs WHERE ($1 OR tenant_id IS NOT DISTINCT FROM $2) AND ($3::text IS NULL OR ref = $3)
@@ -553,6 +554,7 @@ const REASONS: Record<string, string> = {
   'pppoe-no-conecta': 'La antena tiene señal pero el PPPoE no conecta',
   'antena-ajena': 'La antena leída no es la del cliente de este código',
   'ayuda': 'El cliente pidió ayuda',
+  'app': 'La app del técnico tuvo un error',
 };
 
 function newRef(): string {
@@ -592,6 +594,27 @@ async function makeRef(o: {
     }
   }
   throw new Error('No se pudo generar el código');
+}
+
+/** Falla de la app del técnico: el código (E-XXXXX) lo crea la app, porque puede fallar sin internet. */
+export async function saveTechError(t: any, b: any): Promise<boolean> {
+  const ref = String(b.ref || '');
+  if (!/^E-[A-Z0-9]{5}$/.test(ref)) return false;
+  const reason = REASONS[b.reason] ? String(b.reason) : 'app';
+  const at = Number(b.at);
+  const when = new Date(at > Date.now() - 30 * 86400_000 && at < Date.now() ? at : Date.now());
+  const detail = str(b.detail, 1500);
+  const { rows: same } = await pool.query(
+    `SELECT 1 FROM install_refs WHERE kind = 'tech' AND code = $1 AND reason = $2 AND created_at > now() - interval '15 minutes' LIMIT 1`, [t.username, reason]);
+  const { rowCount } = await pool.query(
+    `INSERT INTO install_refs (ref, tenant_id, kind, code, client_name, step, reason, detail, data, created_at)
+     VALUES ($1,$2,'tech',$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (ref) DO NOTHING`,
+    [ref, t.tenant_id, t.username, str(b.client, 120), str(b.step, 60), reason, detail,
+      { ...reportBody(b).data, tech_id: t.id, tech: t.name }, when]);
+  if (rowCount && !same[0]) {
+    notifyIsp(t.tenant_id, `⚠️ ${ref} · Técnico ${t.name}\n${REASONS[reason]}${detail ? `\n${detail.slice(0, 300)}` : ''}\nDetalle en Omnisync → Kits → Referencias.`).catch(() => undefined);
+  }
+  return true;
 }
 
 function reportBody(b: any) {

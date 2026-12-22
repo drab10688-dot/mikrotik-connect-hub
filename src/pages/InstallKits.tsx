@@ -486,6 +486,7 @@ const REASON_LABEL: Record<string, string> = {
   "pppoe-no-conecta": "PPPoE no conecta",
   "antena-ajena": "Antena de otro cliente",
   "ayuda": "Pidió ayuda",
+  "app": "Error de la app",
 };
 
 function RefsTab() {
@@ -497,10 +498,10 @@ function RefsTab() {
       <CardHeader className="space-y-3">
         <div>
           <CardTitle className="text-base">Referencias</CardTitle>
-          <CardDescription>Cuando algo falla, la app le muestra al cliente un código como R-7K4P. Búscalo aquí para ver qué pasó.</CardDescription>
+          <CardDescription>Cuando algo falla, la app muestra un código: R-7K4P al cliente o E-7K4PQ al técnico. Búscalo aquí para ver qué pasó.</CardDescription>
         </div>
         <form className="flex max-w-sm gap-2" onSubmit={(e) => { e.preventDefault(); setSearch(q.trim()); }}>
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="R-7K4P" className="font-mono uppercase" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="R-7K4P o E-7K4PQ" className="font-mono uppercase" />
           <Button type="submit" variant="outline"><Search className="h-4 w-4" /></Button>
           {search && <Button type="button" variant="ghost" onClick={() => { setQ(""); setSearch(""); }}>Ver todas</Button>}
         </form>
@@ -514,13 +515,13 @@ function RefsTab() {
               <div key={r.ref} className="space-y-1 p-3 text-sm">
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="font-mono font-bold">{r.ref}</span>
-                  <Badge variant="secondary">{r.kind === "kit" ? `Kit ${r.code}` : `Alinear ${r.code}`}</Badge>
+                  <Badge variant="secondary">{r.kind === "tech" ? `Técnico ${r.data?.tech || r.code}` : r.kind === "kit" ? `Kit ${r.code}` : `Alinear ${r.code}`}</Badge>
                   <Badge className="bg-amber-600">{REASON_LABEL[r.reason] || r.reason}</Badge>
                   {r.client_name && <span>{r.client_name}</span>}
                   {r.pppoe_user && <span className="text-muted-foreground">({r.pppoe_user})</span>}
                   <span className="text-muted-foreground">· {fmt(r.created_at)}</span>
                 </div>
-                {r.detail && <p className="text-muted-foreground">{r.detail}</p>}
+                {r.detail && <p className="whitespace-pre-line text-muted-foreground">{r.detail}</p>}
                 {r.data && (r.data.sector || r.data.signal != null || r.data.macs?.length || r.data.pppoe_read) && (
                   <p className="text-xs text-muted-foreground">
                     {r.step ? `Paso: ${r.step} · ` : ""}{r.data.sector ? `Sector: ${r.data.sector} · ` : ""}{r.data.signal != null ? `Señal: ${r.data.signal} dBm · ` : ""}

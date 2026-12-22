@@ -100,6 +100,7 @@ public class TechSync extends JobService {
             boolean retry = false;
             try {
                 JSONObject me = Net.tech("GET", "/me", null, token, 20000);
+                TechErrors.send(this);
                 // Si mientras tanto cerró sesión (o entró otro), no se guarda nada
                 if (token.equals(Safe.get(this, "token"))) {
                     List<String> ch = save(this, me);
