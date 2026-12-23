@@ -10,6 +10,8 @@ namespace Omnisync
         public string Brand, Mac = "", Model = "", Version = "", Arch = "", Serial = "", Factory = "", Ip = "";
         public bool Locked;     // MikroTik que ya no tiene el usuario de fábrica
         public bool NotAntenna; // es otro equipo (un router, por ejemplo)
+        public bool Wifi;       // Mac es la del WiFi (la que se ve en la torre); si no, la del cable
+        public bool Reading;    // todavía se está intentando entrar a leerla
     }
 
     public enum Level { Ok, Warn, Bad }

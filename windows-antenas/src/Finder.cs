@@ -36,14 +36,32 @@ namespace Omnisync
             if (radios.Count > 1) { r.Many = true; return r; }
             r.Antenna = radios.Count == 1 ? radios[0] : ports.Any(p => !p.HasGateway) ? all.FirstOrDefault() : null;
             if (r.Antenna == null) r.InternetCable = r.Plugged && ports.All(p => p.HasGateway);
-            else if (r.Antenna.Brand == "mikrotik" && r.Antenna.Arch == "" && !r.Antenna.Locked)
-            {
-                string mac = r.Antenna.Mac;
-                string ip = r.Antenna.Ip != "" && r.Antenna.Ip != "0.0.0.0" ? r.Antenna.Ip : "192.168.88.1";
-                if (!MikroTik.Read(r.Antenna, ip, 8728, 1500) && ip != "192.168.88.1") MikroTik.Read(r.Antenna, "192.168.88.1", 8728, 1500);
-                if (r.Antenna.Mac == "") r.Antenna.Mac = mac;
-            }
+            else if (!r.Antenna.Wifi && !r.Antenna.NotAntenna) r.Antenna = Details(r.Antenna);
+            if (r.Antenna == null) { seen = null; tries = 0; }
             return r;
+        }
+
+        // Se entra a la antena una sola vez, no en cada vuelta: varios ingresos fallidos seguidos la pueden bloquear
+        string seenMac = ""; Antenna seen; int tries;
+        const int Tries = 3;
+
+        /// <summary>Completa lo que no viene en el anuncio, sobre todo la MAC del WiFi.</summary>
+        protected Antenna Details(Antenna a)
+        {
+            if (a.Mac != seenMac) { seenMac = a.Mac; seen = null; tries = 0; }
+            if (seen != null) return seen;
+            tries++;
+            if (Enter(a) || tries >= Tries) { a.Reading = false; seen = a; } else a.Reading = true; // puede estar encendiendo
+            return a;
+        }
+
+        protected virtual bool Enter(Antenna a)
+        {
+            string cable = a.Mac, ip = a.Ip != "" && a.Ip != "0.0.0.0" ? a.Ip : a.Brand == "mikrotik" ? "192.168.88.1" : "192.168.1.20";
+            if (a.Brand == "ubiquiti") return Ubiquiti.ReadWifi(a, ip, 5000);
+            bool ok = MikroTik.Read(a, ip, 8728, 1500) || (ip != "192.168.88.1" && MikroTik.Read(a, "192.168.88.1", 8728, 1500));
+            if (a.Mac == "") a.Mac = cable;
+            return ok;
         }
 
         static List<Antenna> Ask(Port p)

@@ -14,7 +14,9 @@ namespace Omnisync
     {
         readonly string dir;
         readonly object gate = new object();
-        public string TechName = "", Isp = "";
+        static readonly string[] Last = { "usuario", "logo", "logo-ver" };
+        public string TechName = "", Isp = "", User = "";
+        public byte[] Logo; // el del técnico; null = todavía no tiene
         public List<SetupFile> Files = new List<SetupFile>();
         public string NewVersion = "", NewUrl = "";
         public bool HasSession { get { return File.Exists(P("sesion")); } }
@@ -48,10 +50,19 @@ namespace Omnisync
             return api.Token != "";
         }
 
-        /// <summary>Cerrar sesión: no queda nada en el computador.</summary>
+        /// <summary>Quién usó este computador la última vez: su usuario y su logo salen en la entrada.</summary>
+        public void LoadLast()
+        {
+            byte[] u = Get("usuario"); if (u != null) User = Encoding.UTF8.GetString(u);
+            byte[] l = Get("logo"); if (l != null && l.Length > 0) Logo = l;
+        }
+        public void SaveUser(string u) { if (u != User) { Logo = null; if (File.Exists(P("logo"))) File.Delete(P("logo")); if (File.Exists(P("logo-ver"))) File.Delete(P("logo-ver")); } User = u; Put("usuario", Encoding.UTF8.GetBytes(u)); }
+
+        /// <summary>Cerrar sesión: borra la sesión, las configuraciones y el firmware. Solo quedan el usuario y su logo.</summary>
         public void Clear()
         {
-            foreach (string f in Directory.GetFiles(dir, "*.dat").Concat(Directory.GetFiles(dir, "*.tmp"))) File.Delete(f);
+            foreach (string f in Directory.GetFiles(dir, "*.dat").Concat(Directory.GetFiles(dir, "*.tmp")))
+                if (!Last.Contains(Path.GetFileNameWithoutExtension(f))) File.Delete(f);
             Files.Clear(); TechName = ""; Isp = "";
         }
 
@@ -84,12 +95,22 @@ namespace Omnisync
                 if (Sha(b) != f.Sha) throw new AppError("Un archivo llegó dañado. Intenta sincronizar de nuevo.");
                 Put(f.Id, b); n++;
             }
-            var keep = new HashSet<string>(Files.Select(f => f.Id)) { "sesion", "lista", "pendientes" };
+            var keep = new HashSet<string>(Files.Select(f => f.Id).Concat(Last)) { "sesion", "lista", "pendientes" };
             foreach (string p in Directory.GetFiles(dir, "*.dat")) if (!keep.Contains(Path.GetFileNameWithoutExtension(p))) File.Delete(p);
             Put("lista", Encoding.UTF8.GetBytes(Api.Text(m)));
+            SyncLogo(api, Api.Str(m, "logo"));
             string next = Api.Str(m, "next_server");
             if (next.StartsWith("https://") && next != api.Server) { api.Server = next; SaveSession(api); }
             return n;
+        }
+
+        void SyncLogo(Api api, string ver)
+        {
+            byte[] v = Get("logo-ver");
+            if (v != null && Encoding.UTF8.GetString(v) == ver) return;
+            byte[] b = new byte[0];
+            if (ver != "") try { b = api.Raw("GET", "/logo", null, 20000); } catch (AppError) { return; } // sin logo se puede trabajar
+            Put("logo", b); Put("logo-ver", Encoding.UTF8.GetBytes(ver)); Logo = b.Length > 0 ? b : null;
         }
 
         // Antenas vistas sin internet: se envían en la siguiente sincronización

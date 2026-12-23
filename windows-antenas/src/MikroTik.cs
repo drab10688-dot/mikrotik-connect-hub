@@ -63,7 +63,11 @@ namespace Omnisync
                     string model = Val(rb, "model"); if (model != "") a.Model = model; else if (board != "") a.Model = board;
                     a.NotAntenna = a.Model != "" && !Radio.IsMatch(a.Model) && !Radio.IsMatch(board);
                     // La MAC que interesa es la del WiFi: es la que se ve en la torre
-                    string mac = Val(Row(Talk(s, "/interface/wireless/print")), "mac-address");
+                    string mac = "";
+                    foreach (string menu in new[] { "wireless", "wifi", "wifiwave2" }) // el menú cambia según el paquete de WiFi
+                        if (mac == "") mac = Val(Row(Talk(s, "/interface/" + menu + "/print")), "mac-address");
+                    if (mac.StartsWith("00:00:00")) mac = "";
+                    a.Wifi = mac != "";
                     if (mac == "") mac = Val(Row(Talk(s, "/interface/ethernet/print")), "mac-address");
                     if (mac != "") a.Mac = mac.ToUpperInvariant();
                     return a.Mac != "";

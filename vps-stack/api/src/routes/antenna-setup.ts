@@ -5,6 +5,7 @@ import { pool } from '../lib/db';
 import { AuthRequest } from '../middleware/auth';
 import { sealSecret, unsealSecret } from '../lib/uisp';
 import { checkTechLogin } from './tech-public';
+import { techOrgs } from '../lib/tech-orgs';
 
 /**
  * Programa de Windows "Omnisync Antenas": el admin sube el firmware aprobado y
@@ -15,7 +16,7 @@ export const antennaSetupRouter = Router();
 export const pcPublicRouter = Router();
 
 /** Versión publicada en public/descargas/omnisync-antenas.exe */
-const PC_VERSION = '0.1.0';
+const PC_VERSION = '0.2.0';
 const PC_URL = '/descargas/omnisync-antenas.exe';
 
 const UUID = /^[0-9a-f-]{36}$/i;
@@ -61,7 +62,7 @@ antennaSetupRouter.get('/', async (req: AuthRequest, res: Response) => {
     const [files, techs, setups] = await Promise.all([
       pool.query(`SELECT ${FILE_COLS} FROM antenna_files WHERE tenant_id = $1 ORDER BY kind, brand, created_at DESC`, [t]),
       pool.query(`SELECT id, name, active, pc_mk_config, pc_ubnt_config, pc_last_at FROM tech_installers WHERE tenant_id = $1 ORDER BY name`, [t]),
-      pool.query(`SELECT id, tech_name, brand, model, mac, serial, version, factory_version, status, detail, created_at
+      pool.query(`SELECT id, tech_name, brand, model, mac, mac_kind, serial, version, factory_version, status, detail, created_at
                     FROM antenna_setups WHERE tenant_id = $1 ORDER BY created_at DESC LIMIT 100`, [t]),
     ]);
     res.json({ data: { files: files.rows, techs: techs.rows, setups: setups.rows, app: { version: PC_VERSION, url: PC_URL } } });
@@ -164,7 +165,7 @@ async function pcAuth(req: PcReq, res: Response, next: NextFunction) {
     const h = String(req.headers.authorization || '');
     const d: any = jwt.verify(h.startsWith('Bearer ') ? h.slice(7) : '', SECRET());
     if (d?.typ !== 'tech_pc' || !d.tid) throw new Error('token'); // la sesión de la app no sirve aquí, ni al revés
-    const { rows } = await pool.query(`SELECT id, tenant_id, name, pc_mk_config, pc_ubnt_config FROM tech_installers WHERE id = $1 AND active`, [d.tid]);
+    const { rows } = await pool.query(`SELECT id, tenant_id, name, pc_mk_config, pc_ubnt_config, orgs, crm_org_id, crm_org_name, plan_map, logo_mime, logo_updated FROM tech_installers WHERE id = $1 AND active`, [d.tid]);
     if (!rows[0]) return res.status(401).json({ error: 'Tu usuario ya no está activo. Habla con el administrador.' });
     req.tech = rows[0];
     next();
@@ -192,7 +193,20 @@ pcPublicRouter.get('/manifest', pcAuth, async (req: PcReq, res: Response) => {
     await pool.query(`UPDATE tech_installers SET pc_last_at = now() WHERE id = $1`, [t.id]);
     // Cambio de dominio: el programa pasa solo al nuevo cuando se define esta variable
     const next = /^https:\/\/[a-z0-9.-]+$/i.test(process.env.PC_NEXT_SERVER || '') ? process.env.PC_NEXT_SERVER : null;
-    res.json({ data: { name: t.name, isp: isp[0]?.name || '', files: rows, app: { version: PC_VERSION, url: PC_URL }, next_server: next } });
+    // Con varias organizaciones no se sabe cuál mostrar: queda el nombre del ISP
+    const orgs = techOrgs(t).map((o) => o.org_name).filter(Boolean);
+    const logo = t.logo_mime ? String(new Date(t.logo_updated || 0).getTime()) : null;
+    res.json({ data: { name: t.name, isp: (orgs.length === 1 && orgs[0]) || isp[0]?.name || '', logo, files: rows, app: { version: PC_VERSION, url: PC_URL }, next_server: next } });
+  } catch (e) { fail(res, e); }
+});
+
+/** Logo del técnico, para la pantalla del programa. */
+pcPublicRouter.get('/logo', pcAuth, async (req: PcReq, res: Response) => {
+  try {
+    const { rows } = await pool.query(`SELECT logo, logo_mime FROM tech_installers WHERE id = $1 AND logo IS NOT NULL`, [req.tech.id]);
+    if (!rows[0]) return res.status(404).json({ error: 'Sin logo' });
+    res.setHeader('Content-Type', rows[0].logo_mime);
+    res.end(rows[0].logo);
   } catch (e) { fail(res, e); }
 });
 
@@ -229,9 +243,10 @@ pcPublicRouter.post('/antennas', pcAuth, async (req: PcReq, res: Response) => {
     const { rows: n } = await pool.query(`SELECT count(*)::int AS n FROM antenna_setups WHERE tech_id = $1 AND created_at > now() - interval '1 day'`, [t.id]);
     if (n[0].n >= 500) return res.status(429).json({ error: 'Demasiados registros hoy' });
     await pool.query(
-      `INSERT INTO antenna_setups (tenant_id, tech_id, tech_name, brand, model, mac, serial, version, factory_version, status, detail)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-      [t.tenant_id, t.id, t.name, b.brand, s(b.model, 80), pretty, s(b.serial, 60), s(b.version, 40), s(b.factory_version, 40), b.status, s(b.detail, 300)]);
+      `INSERT INTO antenna_setups (tenant_id, tech_id, tech_name, brand, model, mac, serial, version, factory_version, status, detail, mac_kind)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)`,
+      [t.tenant_id, t.id, t.name, b.brand, s(b.model, 80), pretty, s(b.serial, 60), s(b.version, 40), s(b.factory_version, 40), b.status, s(b.detail, 300),
+        b.mac_kind === 'wifi' ? 'wifi' : b.mac_kind === 'cable' ? 'cable' : null]);
     res.json({ data: { ok: true } });
   } catch (e) { fail(res, e); }
 });

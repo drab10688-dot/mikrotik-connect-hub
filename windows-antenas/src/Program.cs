@@ -6,13 +6,13 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Omnisync Antenas")]
 [assembly: AssemblyProduct("Omnisync Antenas")]
-[assembly: AssemblyVersion("0.1.0.0")]
+[assembly: AssemblyVersion("0.2.0.0")]
 
 namespace Omnisync
 {
     public static class Program
     {
-        public const string Version = "0.1.0"; // igual a PC_VERSION en vps-stack/api/src/routes/antenna-setup.ts
+        public const string Version = "0.2.0"; // igual a PC_VERSION en vps-stack/api/src/routes/antenna-setup.ts
 
         [STAThread]
         public static void Main()

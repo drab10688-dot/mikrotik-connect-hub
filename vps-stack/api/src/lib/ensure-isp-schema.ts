@@ -766,6 +766,7 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        detail TEXT,
        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
      )`,
+    `ALTER TABLE antenna_setups ADD COLUMN IF NOT EXISTS mac_kind TEXT`,
     `CREATE INDEX IF NOT EXISTS antenna_setups_t ON antenna_setups (tenant_id, created_at DESC)`,
     `CREATE TABLE IF NOT EXISTS tech_payments (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),

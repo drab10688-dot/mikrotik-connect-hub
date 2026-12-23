@@ -151,6 +151,8 @@ export function PcProgramCard() {
                 <Badge className={STATUS[a.status]?.cls}>{STATUS[a.status]?.label || a.status}</Badge>
                 <span className="font-medium">{a.model || (a.brand === "mikrotik" ? "MikroTik" : "Ubiquiti")}</span>
                 <span className="font-mono text-xs">{a.mac}</span>
+                {a.mac_kind === "wifi" && <Badge variant="outline">MAC del WiFi</Badge>}
+                {a.mac_kind === "cable" && <Badge variant="outline" className="border-amber-600 text-amber-700" title="No se pudo entrar a la antena. No uses esta MAC para un kit.">MAC del cable</Badge>}
                 {a.version && <span className="text-xs text-muted-foreground">versión {a.version}{a.factory_version ? ` (de fábrica ${a.factory_version})` : ""}</span>}
                 <span className="text-xs text-muted-foreground">· {a.tech_name} · {when(a.created_at)}</span>
                 {a.detail && <span className="w-full break-words text-xs text-muted-foreground">{a.detail}</span>}
