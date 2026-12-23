@@ -731,6 +731,42 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
     `UPDATE tech_installers SET orgs = jsonb_build_array(jsonb_build_object('org_id', crm_org_id, 'org_name', crm_org_name, 'plan_map', plan_map))
       WHERE orgs = '[]'::jsonb AND (crm_org_id IS NOT NULL OR plan_map <> '[]'::jsonb)`,
     `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS payment_orgs INTEGER[] NOT NULL DEFAULT '{}'`,
+    // Programa de Windows: firmware aprobado y configuración estándar de las antenas (cifrada, lleva claves)
+    `CREATE TABLE IF NOT EXISTS antenna_files (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       tenant_id UUID NOT NULL,
+       kind TEXT NOT NULL,
+       brand TEXT NOT NULL,
+       name TEXT NOT NULL,
+       arch TEXT,
+       version TEXT,
+       size INTEGER NOT NULL,
+       sha256 TEXT NOT NULL,
+       content BYTEA,
+       sealed TEXT,
+       approved BOOLEAN NOT NULL DEFAULT false,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS antenna_files_t ON antenna_files (tenant_id, kind, brand)`,
+    `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS pc_mk_config UUID REFERENCES antenna_files(id) ON DELETE SET NULL`,
+    `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS pc_ubnt_config UUID REFERENCES antenna_files(id) ON DELETE SET NULL`,
+    `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS pc_last_at TIMESTAMPTZ`,
+    `CREATE TABLE IF NOT EXISTS antenna_setups (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       tenant_id UUID NOT NULL,
+       tech_id UUID REFERENCES tech_installers(id) ON DELETE SET NULL,
+       tech_name TEXT,
+       brand TEXT NOT NULL,
+       model TEXT,
+       mac TEXT NOT NULL,
+       serial TEXT,
+       version TEXT,
+       factory_version TEXT,
+       status TEXT NOT NULL,
+       detail TEXT,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    `CREATE INDEX IF NOT EXISTS antenna_setups_t ON antenna_setups (tenant_id, created_at DESC)`,
     `CREATE TABLE IF NOT EXISTS tech_payments (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
        tenant_id UUID NOT NULL,

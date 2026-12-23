@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { techsApi } from "@/lib/api-client";
 import { Sidebar } from "@/components/dashboard/Sidebar";
+import { PcProgramCard } from "@/components/techs/PcProgram";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -690,6 +691,8 @@ export default function Techs() {
             </div>
           </CardContent>
         </Card>
+
+        <PcProgramCard />
 
         <RegistrationsCard />
 

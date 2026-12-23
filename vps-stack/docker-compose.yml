@@ -54,6 +54,8 @@ services:
       DB_USER: ${DB_USER:-omnisync}
       DB_PASSWORD: ${DB_PASSWORD:-changeme_postgres}
       JWT_SECRET: ${JWT_SECRET:-changeme_jwt_secret_min_32_chars}
+      # Dominio nuevo para el programa de Windows (https://…); vacío = sigue en el actual
+      PC_NEXT_SERVER: ${PC_NEXT_SERVER:-}
       JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
       MIKROTIK_HOST: ${MIKROTIK_HOST:-192.168.88.1}
       MIKROTIK_PORT: ${MIKROTIK_PORT:-443}

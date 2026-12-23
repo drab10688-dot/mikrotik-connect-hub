@@ -53,17 +53,24 @@ async function techAuth(req: TechReq, res: Response, next: NextFunction) {
   }
 }
 
+/** Usuario y clave del técnico (app y programa de Windows). Si falla, ya respondió y devuelve null. */
+export async function checkTechLogin(req: Request, res: Response): Promise<any | null> {
+  const username = str(req.body?.username, 40).toLowerCase();
+  const password = String(req.body?.password || '');
+  const ip = String(req.headers['x-real-ip'] || req.socket.remoteAddress || '').trim();
+  if (tooMany(`${ip}|${username}`, 10) || tooMany(`u|${username}`, 30)) { res.status(429).json({ error: 'Demasiados intentos. Espera 15 minutos.' }); return null; }
+  const { rows } = await pool.query(`SELECT * FROM tech_installers WHERE lower(username) = $1`, [username]);
+  const t = rows[0];
+  const okPass = await bcrypt.compare(password, t?.pass_hash || DUMMY_HASH);
+  if (!t || !okPass) { res.status(401).json({ error: 'Usuario o contraseña incorrectos' }); return null; }
+  if (!t.active) { res.status(403).json({ error: 'Tu usuario está desactivado' }); return null; }
+  return t;
+}
+
 techPublicRouter.post('/login', async (req: Request, res: Response) => {
   try {
-    const username = str(req.body?.username, 40).toLowerCase();
-    const password = String(req.body?.password || '');
-    const ip = String(req.headers['x-real-ip'] || req.socket.remoteAddress || '').trim();
-    if (tooMany(`${ip}|${username}`, 10) || tooMany(`u|${username}`, 30)) return res.status(429).json({ error: 'Demasiados intentos. Espera 15 minutos.' });
-    const { rows } = await pool.query(`SELECT * FROM tech_installers WHERE lower(username) = $1`, [username]);
-    const t = rows[0];
-    const okPass = await bcrypt.compare(password, t?.pass_hash || DUMMY_HASH);
-    if (!t || !okPass) return res.status(401).json({ error: 'Usuario o contraseña incorrectos' });
-    if (!t.active) return res.status(403).json({ error: 'Tu usuario está desactivado' });
+    const t = await checkTechLogin(req, res);
+    if (!t) return;
     await pool.query(`UPDATE tech_installers SET last_login_at = now() WHERE id = $1`, [t.id]);
     const token = jwt.sign({ tid: t.id, typ: 'tech' }, SECRET(), { expiresIn: '30d' });
     res.json({ data: { token, name: t.name } });

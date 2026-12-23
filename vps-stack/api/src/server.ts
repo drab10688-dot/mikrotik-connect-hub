@@ -32,6 +32,7 @@ import { sweepAssist } from './lib/assist';
 import { installRouter, installPublicRouter } from './routes/install';
 import { techsRouter } from './routes/techs';
 import { techPublicRouter } from './routes/tech-public';
+import { antennaSetupRouter, pcPublicRouter } from './routes/antenna-setup';
 import { runRouterBackups, runChangeWatch } from './lib/router-config';
 import { runUmBackups } from './lib/um-backup';
 import { ensureIspSchema } from './lib/ensure-isp-schema';
@@ -79,6 +80,7 @@ app.use('/api/public/assist', assistPublicRouter);
 // App del cliente: autoinstalación de antenas con el código del kit
 app.use('/api/public/kit', installPublicRouter);
 app.use('/api/public/tech', techPublicRouter); // app Omnisync Técnico (token propio)
+app.use('/api/public/pc', pcPublicRouter); // programa de Windows para antenas (token propio)
 app.use('/api/public', ispPublicRouter); // resolución del token TR-069 por ISP
 
 
@@ -116,6 +118,7 @@ app.use('/api/assist', authMiddleware, requireSection('red', 'edit'), assistRout
 app.use('/api/install', authMiddleware, requireSection('red', 'edit'), installRouter);
 // Técnicos que registran clientes (app Omnisync Técnico) y conexión con UISP: solo administradores
 app.use('/api/techs', authMiddleware, requireRole('super_admin', 'admin'), techsRouter);
+app.use('/api/antenna-setup', authMiddleware, requireRole('super_admin', 'admin'), antennaSetupRouter);
 app.use('/api/vpn', authMiddleware, requireSection('vpn'), vpnRouter);
 // Servidor de correo (SMTP) y copias de seguridad por ISP / del sistema
 app.use('/api/mail', authMiddleware, requireRole('super_admin', 'admin'), mailRouter);

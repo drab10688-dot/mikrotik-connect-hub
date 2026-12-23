@@ -474,6 +474,25 @@ export const monitorApi = {
 };
 
 // ─── Respaldos de configuración y cambios de los MikroTik ───────────
+/** Programa de Windows para antenas: archivos, asignación por técnico y antenas vistas. */
+export const antennaSetupApi = {
+  get: async () => unwrapData<any>(await apiGet<any>('/antenna-setup')),
+  upload: async (kind: 'config' | 'firmware', brand: string, file: File) => {
+    const q = new URLSearchParams({ kind, brand, name: file.name });
+    const r = await fetch(`${getBaseUrl()}/antenna-setup/files?${q}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${getToken() || ''}`, 'Content-Type': 'application/octet-stream' },
+      body: file,
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok) throw new Error(j?.error || (r.status === 413 ? 'El archivo pesa demasiado (máximo 40 MB)' : 'No se pudo subir el archivo'));
+    return j.data;
+  },
+  approve: async (id: string) => unwrapData<any>(await apiPut<any>(`/antenna-setup/files/${id}/approve`, {})),
+  remove: async (id: string) => unwrapData<any>(await apiDelete<any>(`/antenna-setup/files/${id}`)),
+  assign: async (techId: string, v: { mikrotik: string | null; ubiquiti: string | null }) => unwrapData<any>(await apiPut<any>(`/antenna-setup/techs/${techId}`, v)),
+};
+
 export const techsApi = {
   uisp: async () => unwrapData<any>(await apiGet<any>('/techs/uisp')),
   saveUisp: async (data: { base_url: string; crm_key?: string; nms_token?: string }) => unwrapData<any>(await apiPut<any>('/techs/uisp', data)),
