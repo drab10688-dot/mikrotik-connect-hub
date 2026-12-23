@@ -38,6 +38,10 @@ namespace Omnisync
         }
         static string Sha(byte[] b) { using (var h = SHA256.Create()) return BitConverter.ToString(h.ComputeHash(b)).Replace("-", "").ToLowerInvariant(); }
 
+        public byte[] Config(string brand) { lock (gate) { var f = Files.FirstOrDefault(x => x.Kind == "config" && x.Brand == brand); return f == null ? null : Get(f.Id); } }
+
+        public byte[] Data(SetupFile f) { lock (gate) return Get(f.Id); }
+
         public void SaveSession(Api api) { Put("sesion", Encoding.UTF8.GetBytes(Api.Text(new Dictionary<string, object> { { "server", api.Server }, { "token", api.Token } }))); }
 
         public bool LoadSession(Api api)

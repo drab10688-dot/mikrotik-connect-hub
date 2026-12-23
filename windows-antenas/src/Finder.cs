@@ -23,7 +23,7 @@ namespace Omnisync
             foreach (var p in ports)
             {
                 cable.Reach(p);
-                foreach (var a in Ask(p)) if (!all.Any(x => x.Mac == a.Mac)) { a.Port = p; all.Add(a); }
+                foreach (var a in Ask(p)) if (!all.Any(x => x.Mac == a.Mac)) { a.Port = p; a.CableMac = a.Mac; all.Add(a); }
                 if (!p.HasGateway && all.Count == 0)
                 {
                     // El firewall puede tapar el anuncio: se prueba directo en la IP de fábrica
@@ -74,11 +74,14 @@ namespace Omnisync
             return ok;
         }
 
-        string key = "";
+        string key = ""; public string Key { get { return key; } }
+        /// <summary>El mismo cable, con las IP que tiene ahora; null si se desconectó.</summary>
+        public Port Again(Port p) { var n = Cable.Ports().FirstOrDefault(x => x.Index == p.Index); if (n != null) cable.Reach(n); return n; }
+        public void Forget() { seen = null; seenMac = ""; tries = 0; }
         /// <summary>Clave de la etiqueta que escribe el técnico. Solo vive mientras el programa está abierto.</summary>
         public void UseKey(string k) { key = k; seen = null; tries = 0; }
 
-        static bool Opened(string ip, int port)
+        internal static bool Opened(string ip, int port)
         {
             using (var c = new TcpClient())
             {

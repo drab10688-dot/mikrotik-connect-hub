@@ -29,6 +29,7 @@ namespace Omnisync
                 int t = b[i] << 8 | b[i + 1], n = b[i + 2] << 8 | b[i + 3]; i += 4;
                 if (i + n > len) return null;
                 if (t == 1 && n == 6) a.Mac = BitConverter.ToString(b, i, 6).Replace('-', ':');
+                else if (t == 5) a.Host = Encoding.UTF8.GetString(b, i, n);
                 else if (t == 7) a.Version = Encoding.ASCII.GetString(b, i, n).Split(' ')[0];
                 else if (t == 8) platform = Encoding.ASCII.GetString(b, i, n);
                 else if (t == 12) board = Encoding.ASCII.GetString(b, i, n);

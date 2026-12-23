@@ -22,7 +22,7 @@ namespace Omnisync
         readonly Button enter, syncBtn, exit;
         readonly Panel card = new Panel(), bar = new Panel(), head = new Panel();
         readonly RoundLogo big = new RoundLogo(), small = new RoundLogo(); readonly byte[] own;
-        readonly TextBox keyBox = new TextBox(); readonly Button keyBtn, resetBtn;
+        readonly TextBox keyBox = new TextBox(); readonly Button keyBtn, resetBtn, setBtn;
         readonly CableView cables = new CableView();
         readonly Timer timer = new Timer { Interval = 2500 };
         bool looking, syncing; string lastMac = ""; DateTime lastSync = DateTime.MinValue;
@@ -69,6 +69,8 @@ namespace Omnisync
             keyBtn.Click += async (o, e) => { if (keyBox.Text == "") { keyBox.Focus(); return; } finder.UseKey(keyBox.Text); Show(Teal, "Probando la clave…", "Espera un momento y no la desconectes.", ""); lastMac = ""; await Look(); };
             keyBox.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; keyBtn.PerformClick(); } };
             resetBtn.Click += (o, e) => MessageBox.Show(this, ResetHelp, "Resetear la antena MikroTik", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            setBtn = B("Configurar", 32, 236, 200, Green, Color.White); setBtn.Height = 40; setBtn.Visible = false; card.Controls.Add(setBtn); setBtn.BringToFront();
+            setBtn.Click += async (o, e) => await SetUp();
             cables.SetBounds(32, 146, 515, 136); cables.Visible = false; card.Controls.Add(cables); cables.BringToFront();
             main.Controls.Add(card);
             syncBtn = B("Sincronizar", 24, 374, 180, Teal, Color.White); main.Controls.Add(syncBtn);
@@ -82,6 +84,9 @@ namespace Omnisync
             timer.Tick += async (o, e) => await Look();
             Shown += async (o, e) => { if (store.LoadSession(api)) await Open(); else Focus_(); };
             FormClosed += (o, e) => timer.Stop();
+            FormClosing += (o, e) => { if (working) { e.Cancel = true; Tell("Espera a que termine de configurar la antena."); } };
+            Sure = t => MessageBox.Show(this, t, "Configurar antena", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            MakeSetup = (a1, c1, st) => new Setup(a1, c1, finder.Key, () => finder.Again(a1.Port), st);
         }
 
         /// <summary>Pasa el contenido a una caja de tamaño fijo que se mantiene centrada al agrandar la ventana.</summary>
@@ -169,29 +174,32 @@ namespace Omnisync
 
         async Task Look()
         {
-            if (looking || syncing) return;
+            if (looking || syncing || working) return;
             looking = true;
             try
             {
                 Found f = await Task.Run(() => finder.Look());
-                if (!main.Visible || IsDisposed) return;
+                if (!main.Visible || IsDisposed || working) return;
                 if (f.Antenna == null)
                 {
-                    lastMac = ""; keyBox.Text = "";
+                    lastMac = ""; keyBox.Text = ""; result = null;
                     if (f.Many) Show(Amber, "Hay más de una antena", "Deja conectada solo la que vas a revisar.", "");
                     else if (f.InternetCable) Show(Amber, "Ese cable es el de tu internet", "Usa el WiFi para el internet y conecta la antena al puerto de red.", "");
                     else Wait_(f.Plugged);
                     return;
                 }
                 waiting = DateTime.MinValue; var a = f.Antenna;
+                if (result != null && result.Mac == a.CableMac) { result.Paint(); return; } // sigue en pantalla cómo terminó, hasta que cambie de antena
+                result = null;
                 if (a.Reading) { Show(Teal, "Antena encontrada, leyendo sus datos…", "Espera un momento y no la desconectes.", ""); return; }
                 var v = Check.Run(a, store.Files);
-                string brand = a.Brand == "mikrotik" ? "MikroTik" : "Ubiquiti";
                 Show(v.Level == Level.Ok ? Green : v.Level == Level.Warn ? Amber : Red, (v.Level == Level.Ok ? "✔  " : v.Level == Level.Warn ? "!  " : "✖  ") + v.Title, v.Detail,
-                    "Equipo:  " + brand + " " + a.Model + "\r\n" + (a.Wifi ? "MAC del WiFi:  " : "MAC del cable:  ") + a.Mac + (a.Wifi ? "" : "   (no pude leer la del WiFi)") + (a.Version == "" ? "" : "\r\nVersión:  " + a.Version + (a.Factory == "" ? "" : "   (de fábrica " + a.Factory + ")")) + (a.Serial == "" ? "" : "\r\nSerie:  " + a.Serial));
+                    Facts(a) + (a.Serial == "" || Check.CanSetUp(a, store.Files) ? "" : "\r\nSerie:  " + a.Serial));
                 bool help = a.Brand == "mikrotik" && !a.NotAntenna && !a.Entered;
                 keyBox.Visible = keyBtn.Visible = help && a.Locked; resetBtn.Visible = help; if (help) facts.Height = resetBtn.Top - facts.Top - 4;
                 if (help && a.Locked && a.BadKey) keyBox.SelectAll();
+                current = a; bool can = v.Level == Level.Ok && Check.CanSetUp(a, store.Files);
+                setBtn.Text = "Configurar"; setBtn.Visible = can; if (can) facts.Height = setBtn.Top - facts.Top - 4;
                 if (!a.NotAntenna && a.Mac + v.Status != lastMac) { lastMac = a.Mac + v.Status; await Report(a, v); }
             }
             catch (System.Net.NetworkInformation.NetworkInformationException) { }
@@ -213,17 +221,63 @@ namespace Omnisync
             cables.Plugged = plugged;
         }
 
-        async Task Report(Antenna a, Verdict v)
+        class Result { public string Mac; public Action Paint; }
+        Antenna current; Result result; bool working;
+
+        /// <summary>Pregunta, configura y muestra cada paso. Mientras trabaja no se puede cerrar ni sincronizar.</summary>
+        async Task SetUp()
+        {
+            var a = current; if (a == null || working || syncing) return;
+            var file = store.Files.First(x => x.Kind == "config" && x.Brand == a.Brand);
+            var fw = Check.Firmware(a, store.Files); string takes = fw == null ? "Tarda unos 3 minutos." : "Tarda unos 8 minutos.";
+            if (!Sure((fw == null ? "" : "Primero va a pasar de la versión " + a.Version + " a la " + fw.Version + ".\r\n\r\n") + "Se va a borrar todo lo que tenga esta antena y quedará con la configuración «" + System.IO.Path.GetFileNameWithoutExtension(file.Name) + "».\r\n\r\n" + takes + (fw == null ? " No la desconectes ni apagues el computador." : " No la desconectes ni apagues el computador: si se corta la energía mientras cambia de versión, puede quedar sin encender.") + "\r\n\r\n¿Continuar?")) return;
+            byte[] cfg = store.Config(a.Brand);
+            byte[] img = fw == null ? null : store.Data(fw);
+            if (cfg == null || fw != null && img == null) { sync.ForeColor = Amber; sync.Text = "Falta bajar los archivos. Toca Sincronizar."; return; }
+            working = true; timer.Stop(); syncBtn.Enabled = exit.Enabled = false; int at = 0; var steps = Setup.Steps(fw == null ? "" : fw.Version); string was = a.Version;
+            Action<int, string> draw = (n, bad) => Show(bad != null ? Red : Teal, bad != null ? "✖  No se pudo configurar" : "Configurando la antena…", bad ?? "No la desconectes. " + takes,
+                string.Join("\r\n", steps.Select((t, i) => (i < n ? "✔  " : i > n ? "○  " : bad != null ? "✖  " : "►  ") + t)));
+            draw(0, null);
+            string status = "done", detail = "Quedó con la configuración " + file.Name;
+            try
+            {
+                var job = MakeSetup(a, cfg, i => BeginInvoke((Action)(() => { if (working) { at = i; draw(i, null); } }))); job.Firmware = fw; job.FirmwareData = img;
+                await Task.Run(() => job.Run());
+                if (fw != null) detail = "Pasó de la versión " + was + " a la " + a.Version + ". " + detail;
+                result = new Result { Mac = a.CableMac, Paint = () => Show(Green, "✔  Antena configurada", "Quedó con la configuración estándar. Ya puedes desconectarla y seguir con otra.", Facts(a)) };
+            }
+            catch (Exception e)
+            {
+                var x = e as SetupError; string code = x != null ? x.Code : "GENERAL", msg = x != null ? x.Message : "Algo falló en el programa. Intenta de nuevo.";
+                status = "error"; detail = code + ": " + (x != null ? x.Detail : e.GetType().Name + " " + e.Message); int n = at;
+                result = new Result { Mac = a.CableMac, Paint = () => { draw(n, msg + "  Código: " + code); setBtn.Text = "Intentar de nuevo"; setBtn.Left = card.Width - setBtn.Width - 24; facts.Width = setBtn.Left - facts.Left - 6; setBtn.Visible = true; } };
+            }
+            finally { working = false; syncBtn.Enabled = exit.Enabled = true; }
+            finder.Forget(); result.Paint();
+            await Report(a, status, detail);
+            if (main.Visible) timer.Start();
+        }
+        internal Action<string> Tell = t => MessageBox.Show(t, "Omnisync Antenas");
+        internal Func<string, bool> Sure; internal Func<Antenna, byte[], Action<int>, Setup> MakeSetup;
+
+        static string Facts(Antenna a)
+        {
+            return "Equipo:  " + (a.Brand == "mikrotik" ? "MikroTik " : "Ubiquiti ") + a.Model + "\r\n" + (a.Wifi ? "MAC del WiFi:  " : "MAC del cable:  ") + a.Mac + (a.Wifi ? "" : "   (no pude leer la del WiFi)")
+                + (a.Version == "" ? "" : "\r\nVersión:  " + a.Version + (a.Factory == "" ? "" : "   (de fábrica " + a.Factory + ")"));
+        }
+
+        Task Report(Antenna a, Verdict v) { return Report(a, v.Status, v.Title + ". " + v.Detail); }
+        async Task Report(Antenna a, string status, string detail)
         {
             await Task.Run(() =>
             {
-                store.Queue(new Dictionary<string, object> { { "mac", a.Mac }, { "mac_kind", a.Wifi ? "wifi" : "cable" }, { "brand", a.Brand }, { "model", a.Model }, { "serial", a.Serial }, { "version", a.Version }, { "factory_version", a.Factory }, { "status", v.Status }, { "detail", v.Title + ". " + v.Detail } });
+                store.Queue(new Dictionary<string, object> { { "mac", a.Mac }, { "mac_kind", a.Wifi ? "wifi" : "cable" }, { "brand", a.Brand }, { "model", a.Model }, { "serial", a.Serial }, { "version", a.Version }, { "factory_version", a.Factory }, { "status", status }, { "detail", detail } });
                 try { store.Flush(api); } catch (AppError) { } // sin internet: se envía al sincronizar
             });
         }
 
         void Show(Color c, string t, string d, string f) { Show(c, t, d, f, false); }
-        void Show(Color c, string t, string d, string f, bool drawing) { facts.Visible = !drawing; facts.Height = card.Height - facts.Top - 6; keyBox.Visible = keyBtn.Visible = resetBtn.Visible = false; cables.Visible = drawing; bar.BackColor = c; title.ForeColor = c == Teal ? Ink : c; title.Text = t; detail.Text = d; facts.Text = f; }
+        void Show(Color c, string t, string d, string f, bool drawing) { facts.Visible = !drawing; facts.Height = card.Height - facts.Top - 6; facts.Width = detail.Width; setBtn.Left = facts.Left; keyBox.Visible = keyBtn.Visible = resetBtn.Visible = setBtn.Visible = false; cables.Visible = drawing; bar.BackColor = c; title.ForeColor = c == Teal ? Ink : c; title.Text = t; detail.Text = d; facts.Text = f; }
     }
 
     /// <summary>Logo dentro de un círculo blanco.</summary>

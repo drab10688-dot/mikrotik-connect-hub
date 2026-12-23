@@ -105,7 +105,7 @@ export function PcProgramCard() {
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-lg"><Laptop className="h-5 w-5 text-primary" /> Programa de Windows para antenas</CardTitle>
         <CardDescription>
-          El técnico entra con su mismo usuario, conecta la antena por cable y el programa le dice si sirve. Esta primera versión solo revisa: todavía no cambia nada en la antena.
+          El técnico entra con su mismo usuario, conecta la antena por cable y toca Configurar. El programa carga la configuración que le asignas aquí y comprueba que quede bien. Si la antena necesita otro firmware, primero le pone el que apruebes aquí: pasa las MikroTik de la versión 7 a la 6 y actualiza las Ubiquiti.
         </CardDescription>
       </CardHeader>
       <CardContent className="space-y-6">

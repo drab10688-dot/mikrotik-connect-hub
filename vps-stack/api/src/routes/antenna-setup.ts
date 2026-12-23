@@ -16,7 +16,7 @@ export const antennaSetupRouter = Router();
 export const pcPublicRouter = Router();
 
 /** Versión publicada en public/descargas/omnisync-antenas.exe */
-const PC_VERSION = '0.2.1';
+const PC_VERSION = '0.3.0';
 const PC_URL = '/descargas/omnisync-antenas.exe';
 
 const UUID = /^[0-9a-f-]{36}$/i;

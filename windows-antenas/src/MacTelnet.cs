@@ -88,19 +88,30 @@ namespace Omnisync
         /// <summary>Escribe una orden y devuelve lo que imprime entre marcas @@…@@.</summary>
         public Dictionary<string, string> Ask(IEnumerable<string> lines, int wait)
         {
-            text.Length = 0;
+            var all = new StringBuilder(); // la consola repite cada letra: se guarda aparte lo de cada orden
             foreach (string l in lines)
             {
-                int from = Clean().Length; // cada orden espera a que termine la anterior
-                Func<string, bool> ends = x => { string c = Clean(); return Regex.IsMatch(c.Substring(Math.Min(from, c.Length)), @"\n[^\n]*" + x + @"\s*$"); };
+                text.Length = 0; // cada orden espera a que termine la anterior
+                Func<string, bool> ends = x => { return Regex.IsMatch(Clean(), @"\n[^\n]*" + x + @"\s*$"); };
                 const string prompt = @"\[[^\]\r\n]+@[^\]\r\n]*\] [^\r\n]*>", more = @"\bin:";
                 if (!Send(Data, Encoding.ASCII.GetBytes(l + "\r"), 2500) || !Until(() => closed || ends(prompt) || ends(more), wait)) break;
                 // Si no conoce el menú se queda en «in:» esperando más texto: un Enter la devuelve
                 if (ends(more) && (!Send(Data, new byte[] { 13 }, 2500) || !Until(() => closed || ends(prompt), wait))) break;
+                all.Append(Clean());
             }
+            text.Length = 0;
             Send(Data, Encoding.ASCII.GetBytes(":put (\"@@\".\"FIN=1\".\"@@\")\r"), 2500);
             Until(() => closed || Clean().Contains("@@FIN=1@@"), wait);
-            return Marks(Clean());
+            return Marks(all.Append(Clean()).ToString());
+        }
+
+        /// <summary>Orden que pide confirmación [y/N]. Devuelve true si la pidió y se le contestó que sí.</summary>
+        public bool Confirm(string line)
+        {
+            text.Length = 0;
+            if (!Send(Data, Encoding.ASCII.GetBytes(line + "\r"), 2500) || !Until(() => closed || Regex.IsMatch(Clean(), @"\[y/N\]\s*:?\s*$", RegexOptions.IgnoreCase), 8000) || closed) return false;
+            Send(Data, new[] { (byte)'y' }, 1500); Until(() => closed, 3000);
+            return true;
         }
 
         public static Dictionary<string, string> Marks(string t)
