@@ -168,7 +168,17 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
 
     private void saveKit(String c, JSONObject k) {
         android.content.SharedPreferences sp = getSharedPreferences("kit", MODE_PRIVATE);
-        sp.edit().putString("code", c).putLong("at", System.currentTimeMillis()).apply();
+        // Se guarda hasta que venza el kit; si el servidor no dice cuándo, 7 días
+        long until = System.currentTimeMillis() + KEEP_MS;
+        String exp = k.optString("expires_at", "");
+        if (exp.length() >= 19) {
+            try {
+                java.text.SimpleDateFormat f = new java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US);
+                f.setTimeZone(java.util.TimeZone.getTimeZone("UTC"));
+                until = f.parse(exp.substring(0, 19)).getTime();
+            } catch (Exception ignored) { }
+        }
+        sp.edit().putString("code", c).putLong("at", System.currentTimeMillis()).putLong("until", until).apply();
         Safe.put(sp, "json", k.toString());   // trae claves: va cifrado
     }
 
@@ -176,7 +186,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         android.content.SharedPreferences sp = getSharedPreferences("kit", MODE_PRIVATE);
         String sc = sp.getString("code", null);
         if (sc == null) return null;
-        if (System.currentTimeMillis() - sp.getLong("at", 0) > KEEP_MS) { forgetKit(); return null; }
+        if (System.currentTimeMillis() > sp.getLong("until", sp.getLong("at", 0) + KEEP_MS)) { forgetKit(); return null; }
         if (c != null && !c.equals(sc)) return null;
         try { return new JSONObject(Safe.get(sp, "json")); } catch (Exception e) { return null; }
     }
@@ -440,9 +450,10 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         screen(1, "Instala tu antena");
         final String saved = savedCode();
         if (saved != null) {
-            TextView t = para("Ya tienes guardado el kit " + saved + ". Puedes seguir aunque no tengas internet.");
+            TextView t = para("✅ Tu kit " + saved + " ya está descargado. Puedes instalar aunque no tengas internet.");
             t.setTextColor(Draw.C3);
-            button("Continuar con el kit " + saved, true, v -> { code = saved; kit = savedKit(saved); welcome(); });
+            button("Empezar la instalación", true, v -> { code = saved; kit = savedKit(saved); welcome(); });
+            text("¿Es otro kit?", 15, true, Color.GRAY);
         }
         para("Escribe el código que viene en la etiqueta de tu antena o en la tarjeta de la caja.");
         final EditText in = new EditText(this);
@@ -486,18 +497,39 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
                     kit = d;
                     if (d.optBoolean("done")) { forgetKit(); doneScreen(true); return; }
                     saveKit(code, d);
-                    welcome();
+                    readyScreen();
                 });
             } catch (Exception e) {
                 final String m = e.getMessage();
                 final JSONObject cached = savedKit(code);
+                final boolean sign = e instanceof Net.ApiError && ((Net.ApiError) e).body != null && ((Net.ApiError) e).body.optBoolean("need_sign");
                 ui.post(() -> {
+                    if (sign) { signScreen(); return; }
                     if (cached != null && !(e instanceof Net.ApiError)) { kit = cached; welcome(); return; }
                     askCode(e instanceof Net.ApiError ? m
                             : "No hay internet. Activa tus datos móviles, o carga el código donde tengas internet (por ejemplo al recibir el kit) y después sigue en tu casa sin internet.");
                 });
             }
         });
+    }
+
+    /** El kit ya quedó en el celular: puede instalar ahora o más tarde, sin internet. */
+    private void readyScreen() {
+        screen(1, "✅ Listo");
+        TextView t = text("Ya puedes instalar sin internet", 20, true, Draw.C3);
+        t.setPadding(0, dp(4), 0, dp(12));
+        para("Guardamos tu kit " + code + " en este celular. Lleva este mismo celular al sitio y no borres la app.");
+        para("Cuando estés allá, abre la app y toca \"Instalar mi antena\".");
+        button("Instalar ahora", true, v -> welcome());
+        button("Instalar más tarde", false, v -> finish());
+    }
+
+    /** Falta firmar el acuerdo: se firma en la página del kit y se vuelve a la app. */
+    private void signScreen() {
+        screen(1, "Falta firmar el acuerdo");
+        para("Antes de instalar, lee y firma el acuerdo de tu antena. Toma un minuto y necesitas internet.");
+        button("Leer y firmar", true, v -> startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(Net.SERVER + "/kit/" + code))));
+        button("Ya firmé, continuar", false, v -> loadKit());
     }
 
     private String ispName() {
@@ -688,7 +720,7 @@ public class InstallActivity extends Activity implements SensorEventListener, Lo
         to.setLongitude(t.optDouble("longitude"));
         float bearing = (here.bearingTo(to) + 360) % 360;
         float km = here.distanceTo(to) / 1000f;
-        String name = t.optString("tower", "").isEmpty() ? t.optString("name") : t.optString("tower");
+        String name = t.isNull("tower") || t.optString("tower").isEmpty() ? t.optString("name") : t.optString("tower");
         radar.bearing = bearing;
         radar.distance = String.format(Locale.ROOT, "%s · %.1f km", name, km);
     }

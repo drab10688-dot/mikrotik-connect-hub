@@ -13,7 +13,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { toast } from "sonner";
-import { Package, Pencil, Plus, Printer, RotateCcw, Save, Trash2, Ban, CalendarPlus, Clock, Copy, Crosshair, MessageCircle, Search } from "lucide-react";
+import { EMPTY_FEE, FeeFields, FeesTab, KitBadges, LoanDialog, MacField, feeFrom, waPhone } from "@/components/kits/KitFee";
+import { AgreementSettings, LinkDialog, SignBadges, SignSwitch, kitMessage, kitUrl } from "@/components/kits/KitSign";
+import { Package, Pencil, Plus, Printer, RotateCcw, Save, Trash2, Ban, CalendarPlus, Clock, Copy, Link2, Crosshair, MessageCircle, PackageOpen, Search } from "lucide-react";
 
 const fmt = (iso?: string | null) =>
   iso ? new Date(iso).toLocaleString("es-CO", { dateStyle: "short", timeStyle: "short" }) : "—";
@@ -25,8 +27,6 @@ const STATUS: Record<string, { label: string; cls: string }> = {
   done: { label: "Instalado", cls: "bg-green-600" },
   cancelled: { label: "Cancelado", cls: "bg-zinc-400" },
 };
-
-const kitUrl = (code: string) => `${window.location.origin}/kit/${code}`;
 
 // ─── Impresión de etiqueta + tarjeta ───────────────────────────────────
 async function printKits(kits: any[], ispName: string) {
@@ -47,12 +47,13 @@ async function printKits(kits: any[], ispName: string) {
   .back img { width: 24mm; height: 24mm }
   </style></head><body>
   ${items.map(({ k, qr }) => `<div class="row">
-    <div class="label"><img src="${qr}"><div class="t"><b>${esc(ispName)}</b><br>Escanéame con la cámara para instalar tu internet<div class="code">${k.code}</div></div></div>
+    <div class="label"><img src="${qr}"><div class="t"><b>${esc(ispName)}</b><br><b>Escanéame donde tengas internet</b>, antes de ir a instalar<div class="code">${k.code}</div></div></div>
     <div class="card"><img src="${qr}"><div><h3>¡Instala tu internet!</h3><ol>
-      <li>Escanea este código con la cámara del celular.</li><li>Instala la app y sigue los pasos.</li>
-      <li>La app te dice hacia dónde apuntar la antena.</li></ol><div class="code" style="margin-top:2mm">${k.code}</div></div></div>
+      <li><b>Donde tengas internet</b>, escanea este código con la cámara.</li><li>Descarga la app y abre tu kit.</li>
+      <li>Cuando diga "Ya puedes instalar sin internet", ve a tu casa y sigue los pasos.</li></ol><div class="code" style="margin-top:2mm">${k.code}</div></div></div>
     <div class="back"><img src="${appQr}"><div><b>¿No abre la app?</b><br>Descárgala con este código o en:<br>${esc(app)}<br><br>
-      Abre la app → "Instalar mi antena" → escribe el código <b>${k.code}</b>.${k.client_name ? `<br><br>Cliente: ${esc(k.client_name)}` : ""}</div></div>
+      Abre la app → "Instalar mi antena" → escribe el código <b>${k.code}</b>.${k.client_name ? `<br><br>Cliente: ${esc(k.client_name)}` : ""}
+      <br><br><b>Antena en préstamo:</b> se devuelve al retirar el servicio. El router y el cable son del cliente.</div></div>
   </div>`).join("")}
   <script>window.onload = () => setTimeout(() => window.print(), 300)</script></body></html>`;
   const w = window.open("", "_blank");
@@ -64,33 +65,32 @@ async function printKits(kits: any[], ispName: string) {
 // ─── Kit que también crea al cliente ───────────────────────────────────
 const EMPTY_CLIENT = { first_name: "", last_name: "", cedula: "", phone: "", email: "", address: "", city: "" };
 
-function kitMessage(code: string, client: string, isp: string) {
-  const app = `${window.location.origin}/descargas/cambio-clave-wifi.apk`;
-  return `Hola ${client}, este es el código para instalar tu internet de ${isp}: *${code}*\n\n` +
-    `1. Descarga la app: ${app}\n2. Abre "Instalar mi antena" y escribe el código, o abre: ${kitUrl(code)}\n` +
-    `3. La app te pide la ubicación (enciende el GPS) y te guía para apuntar la antena.`;
-}
+const feeReady = (f: any) => f.installer_kind === "client" || (f.installer_kind === "tech" ? !!f.installer_tech_id : !!f.installer_name.trim());
 
 function ClientKitDialog({ open, onClose, ispName }: { open: boolean; onClose: () => void; ispName: string }) {
   const qc = useQueryClient();
-  const [f, setF] = useState<any>({ tech_id: "", org_id: "", plan_id: "", brand: "ubiquiti", client: { ...EMPTY_CLIENT } });
+  const [f, setF] = useState<any>({ tech_id: "", org_id: "", plan_id: "", brand: "ubiquiti", mac: "", sign_required: null, ...EMPTY_FEE, client: { ...EMPTY_CLIENT } });
   const [made, setMade] = useState<any | null>(null);
-  useEffect(() => { if (open) { setF({ tech_id: "", org_id: "", plan_id: "", brand: "ubiquiti", client: { ...EMPTY_CLIENT } }); setMade(null); } }, [open]);
+  const [photo, setPhoto] = useState<string | null>(null);
+  useEffect(() => { if (open) { setF({ tech_id: "", org_id: "", plan_id: "", brand: "ubiquiti", mac: "", sign_required: null, ...EMPTY_FEE, client: { ...EMPTY_CLIENT } }); setMade(null); setPhoto(null); } }, [open]);
   const { data: techs = [] } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list(), enabled: open });
   const tech = techs.find((t: any) => t.id === f.tech_id);
   const orgs: any[] = tech ? ((tech.orgs && tech.orgs.length) ? tech.orgs : [{ org_id: tech.crm_org_id, org_name: tech.crm_org_name, plan_map: tech.plan_map || [] }]) : [];
   const org = orgs.find((o) => String(o.org_id ?? "") === String(f.org_id)) || (orgs.length === 1 ? orgs[0] : null);
   const setC = (k: string) => (e: any) => setF({ ...f, client: { ...f.client, [k]: e.target.value } });
   const save = useMutation({
-    mutationFn: () => installApi.createClientKit({ ...f, org_id: org?.org_id ?? null, plan_id: Number(f.plan_id) }),
+    mutationFn: () => installApi.createClientKit({ ...f, sign_required: sign, org_id: org?.org_id ?? null, plan_id: Number(f.plan_id) }),
     onSuccess: (r: any) => {
       qc.invalidateQueries({ queryKey: ["install-kits"] });
-      setMade({ ...r, client: `${f.client.first_name} ${f.client.last_name}`.trim(), phone: f.client.phone });
+      if (photo && r?.id) installApi.saveKitPhoto(r.id, photo).catch(() => toast.warning("El kit quedó creado, pero la imagen de la MAC no: ábrelo y súbela otra vez"));
+      setMade({ ...r, sign, client: `${f.client.first_name} ${f.client.last_name}`.trim(), phone: f.client.phone });
       if (r?.error) toast.warning(`Kit creado, pero falta: ${r.error}`); else toast.success("Kit y cliente creados");
     },
     onError: (e: any) => toast.error(e?.message || "No se pudo crear"),
   });
-  const msg = made?.code ? kitMessage(made.code, made.client, ispName) : "";
+  const { data: settings } = useQuery({ queryKey: ["install-settings"], queryFn: () => installApi.settings(), enabled: open });
+  const sign = f.sign_required ?? !!settings?.sign_required;
+  const msg = made?.code ? kitMessage(made.code, made.client.split(" ")[0], ispName, made.sign) : "";
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
       <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
@@ -116,7 +116,7 @@ function ClientKitDialog({ open, onClose, ispName }: { open: boolean; onClose: (
         ) : (
           <div className="grid grid-cols-2 gap-3">
             <div className="col-span-2 space-y-1">
-              <Label>Técnico o socio</Label>
+              <Label>Técnico o zona</Label>
               <Select value={f.tech_id} onValueChange={(v) => setF({ ...f, tech_id: v, org_id: "", plan_id: "" })}>
                 <SelectTrigger><SelectValue placeholder="Elegir" /></SelectTrigger>
                 <SelectContent>{techs.filter((t: any) => t.active).map((t: any) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent>
@@ -153,6 +153,9 @@ function ClientKitDialog({ open, onClose, ispName }: { open: boolean; onClose: (
             <div className="col-span-2 space-y-1"><Label>Dirección</Label><Input value={f.client.address} onChange={setC("address")} /></div>
             <div className="space-y-1"><Label>Ciudad / vereda</Label><Input value={f.client.city} onChange={setC("city")} /></div>
             <div className="space-y-1"><Label>Correo (opcional)</Label><Input value={f.client.email} onChange={setC("email")} /></div>
+            <MacField mac={f.mac} onMac={(v) => setF((x: any) => ({ ...x, mac: v }))} photo={photo} onPhoto={setPhoto} />
+            <FeeFields f={f} techs={techs} isNew onChange={(p) => setF((x: any) => ({ ...x, ...p }))} />
+            <SignSwitch checked={sign} settings={settings} onChange={(v) => setF((x: any) => ({ ...x, sign_required: v }))} />
             <p className="col-span-2 text-xs text-muted-foreground">
               Al crear: usuario PPPoE en el User Manager, cliente y servicio en el CRM. Cuando el cliente instale con la app
               (con GPS obligatorio), se lee la MAC y se crea la antena en UISP para el corte.
@@ -161,7 +164,7 @@ function ClientKitDialog({ open, onClose, ispName }: { open: boolean; onClose: (
         )}
         <DialogFooter>
           {made ? <Button onClick={onClose}>Cerrar</Button> : (
-            <Button onClick={() => save.mutate()} disabled={save.isPending || !f.tech_id || !f.plan_id}>
+            <Button onClick={() => save.mutate()} disabled={save.isPending || !f.tech_id || !f.plan_id || !feeReady(f)}>
               <Save className="mr-2 h-4 w-4" /> Crear kit y cliente
             </Button>
           )}
@@ -172,14 +175,26 @@ function ClientKitDialog({ open, onClose, ispName }: { open: boolean; onClose: (
 }
 
 // ─── Kits ──────────────────────────────────────────────────────────────
-const EMPTY_KIT = { tech_id: "", brand: "ubiquiti", model: "", mac: "", antenna_ip: "", pppoe_user: "", pppoe_pass: "", client_name: "", client_phone: "", notes: "" };
+const EMPTY_KIT = { tech_id: "", brand: "ubiquiti", model: "", mac: "", antenna_ip: "", pppoe_user: "", pppoe_pass: "", client_name: "", client_phone: "", notes: "", ...EMPTY_FEE };
 
 function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
   const qc = useQueryClient();
   const [f, setF] = useState<any>(EMPTY_KIT);
-  useEffect(() => { if (kit) setF({ ...EMPTY_KIT, ...Object.fromEntries(Object.entries(kit).map(([k, v]) => [k, v ?? ""])), pppoe_pass: "" }); }, [kit]);
+  const [photo, setPhoto] = useState<string | null>(null);
+  useEffect(() => {
+    if (!kit) return;
+    setF({ ...EMPTY_KIT, ...Object.fromEntries(Object.entries(kit).map(([k, v]) => [k, v ?? ""])), ...feeFrom(kit), pppoe_pass: "", sign_required: kit.id ? !!kit.sign_required : null });
+    setPhoto(null);
+  }, [kit]);
+  const { data: settings } = useQuery({ queryKey: ["install-settings"], queryFn: () => installApi.settings(), enabled: !!kit });
+  const sign = f.sign_required ?? !!settings?.sign_required;
   const save = useMutation({
-    mutationFn: () => (kit?.id ? installApi.updateKit(kit.id, f) : installApi.createKit(f)),
+    mutationFn: async () => {
+      const body = { ...f, sign_required: sign };
+      const id = kit?.id || (await installApi.createKit(body))?.id;
+      if (kit?.id) await installApi.updateKit(id, body);
+      if (photo) await installApi.saveKitPhoto(id, photo).catch(() => toast.warning("El kit quedó guardado, pero la imagen no: ábrelo y súbela otra vez"));
+    },
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["install-kits"] }); toast.success("Kit guardado"); onClose(); },
     onError: (e: any) => toast.error(e?.message || "No se pudo guardar"),
   });
@@ -187,16 +202,16 @@ function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
   const { data: techs = [] } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list(), enabled: !!kit });
   return (
     <Dialog open={!!kit} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="max-w-lg">
-        <DialogHeader><DialogTitle>{kit?.id ? `Kit ${kit.code}` : "Nuevo kit"}</DialogTitle></DialogHeader>
+      <DialogContent className="max-h-[90vh] max-w-lg overflow-y-auto">
+        <DialogHeader><DialogTitle>{kit?.id ? `Kit ${kit.code}` : "Cambio de antena"}</DialogTitle></DialogHeader>
         <div className="grid grid-cols-2 gap-3">
           <div className="col-span-2 space-y-1">
-            <Label>Técnico o socio</Label>
+            <Label>Técnico o zona</Label>
             <Select value={f.tech_id || ""} onValueChange={set("tech_id")}>
               <SelectTrigger><SelectValue placeholder="Elegir (obligatorio)" /></SelectTrigger>
               <SelectContent>{techs.map((t: any) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}</SelectContent>
             </Select>
-            <p className="text-xs text-muted-foreground">El cliente solo verá los sectores de este técnico y la app entra a la antena con sus datos.</p>
+            <p className="text-xs text-muted-foreground">{kit?.id ? "" : "Para un cliente que ya tiene servicio: usa su mismo usuario PPPoE. Si es nuevo, usa Kit con cliente. "}El cliente solo verá los sectores de este técnico o zona y la app entra a la antena con sus datos.</p>
           </div>
           <div className="space-y-1">
             <Label>Marca de la antena</Label>
@@ -206,8 +221,8 @@ function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
             </Select>
           </div>
           <div className="space-y-1"><Label>Modelo</Label><Input value={f.model} onChange={set("model")} placeholder="LiteBeam M5 / LDF / SXTsq" /></div>
-          <div className="space-y-1"><Label>MAC (opcional)</Label><Input value={f.mac} onChange={set("mac")} /></div>
-          <div className="space-y-1"><Label>IP de la antena (opcional)</Label><Input value={f.antenna_ip} onChange={set("antenna_ip")} placeholder="la de Ajustes" /></div>
+          <MacField mac={f.mac} onMac={(v) => setF((x: any) => ({ ...x, mac: v }))} photo={photo} onPhoto={setPhoto} kit={kit} />
+          <div className="col-span-2 space-y-1"><Label>IP de la antena (opcional)</Label><Input value={f.antenna_ip} onChange={set("antenna_ip")} placeholder="la de Ajustes" /></div>
           <div className="space-y-1">
             <Label>Usuario PPPoE del cliente</Label>
             <Input value={f.pppoe_user} onChange={set("pppoe_user")} placeholder="Vacío = kit en bodega" />
@@ -224,8 +239,10 @@ function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
           <div className="space-y-1"><Label>Nombre del cliente</Label><Input value={f.client_name} onChange={set("client_name")} /></div>
           <div className="space-y-1"><Label>Teléfono</Label><Input value={f.client_phone} onChange={set("client_phone")} /></div>
           <div className="col-span-2 space-y-1"><Label>Notas</Label><Input value={f.notes} onChange={set("notes")} /></div>
+          <FeeFields f={f} techs={techs} isNew={!!kit && !kit.id} locked={["approved", "paid"].includes(kit?.fee_status)} onChange={(p) => setF((x: any) => ({ ...x, ...p }))} />
+          <SignSwitch checked={sign} settings={settings} signed={!!kit?.signed_at} onChange={(v) => setF((x: any) => ({ ...x, sign_required: v }))} />
         </div>
-        <DialogFooter><Button onClick={() => save.mutate()} disabled={save.isPending || !f.tech_id}><Save className="mr-2 h-4 w-4" /> Guardar</Button></DialogFooter>
+        <DialogFooter><Button onClick={() => save.mutate()} disabled={save.isPending || !f.tech_id || !feeReady(f)}><Save className="mr-2 h-4 w-4" /> Guardar</Button></DialogFooter>
       </DialogContent>
     </Dialog>
   );
@@ -234,6 +251,8 @@ function KitDialog({ kit, onClose }: { kit: any | null; onClose: () => void }) {
 function KitsTab({ ispName }: { ispName: string }) {
   const qc = useQueryClient();
   const [edit, setEdit] = useState<any | null>(null);
+  const [loan, setLoan] = useState<any | null>(null);
+  const [link, setLink] = useState<any | null>(null);
   const [withClient, setWithClient] = useState(false);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const { data: kits = [] } = useQuery({ queryKey: ["install-kits"], queryFn: () => installApi.kits(), refetchInterval: 15_000 });
@@ -245,6 +264,7 @@ function KitsTab({ ispName }: { ispName: string }) {
   const del = useMutation({
     mutationFn: (id: string) => installApi.deleteKit(id),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["install-kits"] }),
+    onError: (e: any) => toast.error(e?.message || "No se pudo borrar"),
   });
   const extend = useMutation({
     mutationFn: (id: string) => installApi.extendKit(id),
@@ -262,7 +282,7 @@ function KitsTab({ ispName }: { ispName: string }) {
           <Button variant="outline" disabled={!chosen.length} onClick={() => printKits(chosen, ispName)}>
             <Printer className="mr-2 h-4 w-4" /> Imprimir {chosen.length ? `(${chosen.length})` : ""}
           </Button>
-          <Button variant="outline" onClick={() => setEdit({ ...EMPTY_KIT })}><Plus className="mr-2 h-4 w-4" /> Nuevo kit</Button>
+          <Button variant="outline" onClick={() => setEdit({ ...EMPTY_KIT })}><Plus className="mr-2 h-4 w-4" /> Cambio de antena</Button>
           <Button onClick={() => setWithClient(true)}><Plus className="mr-2 h-4 w-4" /> Kit con cliente</Button>
         </div>
       </CardHeader>
@@ -295,9 +315,13 @@ function KitsTab({ ispName }: { ispName: string }) {
                       <span className="text-muted-foreground">· {info.sector || ""} {info.signal != null ? `${info.signal} dBm` : ""} {k.status !== "done" && info.step ? `· ${info.step}` : ""}</span>
                     )}
                     {k.status === "done" && <span className="text-muted-foreground">· {fmt(k.done_at)}</span>}
+                    <SignBadges k={k} />
+                    <KitBadges k={k} />
                   </div>
                   <div className="flex gap-1">
                     <Button size="icon" variant="ghost" title="Editar" onClick={() => setEdit(k)}><Pencil className="h-4 w-4" /></Button>
+                    <Button size="icon" variant="ghost" title="Enlace y firma" onClick={() => setLink(k)}><Link2 className="h-4 w-4" /></Button>
+                    <Button size="icon" variant="ghost" title="Antena prestada" onClick={() => setLoan(k)}><PackageOpen className="h-4 w-4" /></Button>
                     {(k.status === "done" || k.status === "cancelled") && (
                       <Button size="icon" variant="ghost" title="Reabrir" onClick={() => status.mutate({ id: k.id, to: k.pppoe_user ? "assigned" : "ready" })}><RotateCcw className="h-4 w-4" /></Button>
                     )}
@@ -316,6 +340,8 @@ function KitsTab({ ispName }: { ispName: string }) {
           </div>
         )}
       </CardContent>
+      <LinkDialog kit={link} ispName={ispName} onClose={() => setLink(null)} />
+      <LoanDialog kit={loan} ispName={ispName} onClose={() => setLoan(null)} />
       <KitDialog kit={edit} onClose={() => setEdit(null)} />
       <ClientKitDialog open={withClient} onClose={() => setWithClient(false)} ispName={ispName} />
     </Card>
@@ -330,11 +356,6 @@ const ALIGN_STATUS: Record<string, { label: string; cls: string }> = {
   cancelled: { label: "Cancelado", cls: "bg-zinc-400" },
 };
 
-const waPhone = (p?: string | null) => {
-  const d = String(p || "").replace(/\D/g, "");
-  return d.length === 10 && d.startsWith("3") ? `57${d}` : d;
-};
-
 function alignMessage(a: any, hours: number) {
   const app = `${window.location.origin}/descargas/cambio-clave-wifi.apk`;
   const name = a.client_name ? ` ${String(a.client_name).trim().split(/\s+/)[0]}` : "";
@@ -347,15 +368,16 @@ function alignMessage(a: any, hours: number) {
 
 function AlignTab() {
   const qc = useQueryClient();
-  const [f, setF] = useState<any>({ client_name: "", client_phone: "", pppoe_user: "", hours: "2" });
+  const [f, setF] = useState<any>({ client_name: "", client_phone: "", pppoe_user: "", hours: "2", tech_id: "" });
   const [made, setMade] = useState<any | null>(null);
+  const { data: techs = [] } = useQuery({ queryKey: ["techs"], queryFn: () => techsApi.list() });
   const { data: codes = [] } = useQuery({ queryKey: ["install-align"], queryFn: () => installApi.alignCodes(), refetchInterval: 15_000 });
   const create = useMutation({
     mutationFn: () => installApi.createAlign({ ...f, hours: Number(f.hours) }),
     onSuccess: (r: any) => {
       qc.invalidateQueries({ queryKey: ["install-align"] });
       setMade({ ...f, ...r, hours: Number(f.hours) });
-      setF({ client_name: "", client_phone: "", pppoe_user: "", hours: f.hours });
+      setF({ client_name: "", client_phone: "", pppoe_user: "", hours: f.hours, tech_id: f.tech_id });
     },
     onError: (e: any) => toast.error(e?.message || "No se pudo generar"),
   });
@@ -401,6 +423,17 @@ function AlignTab() {
               </SelectContent>
             </Select>
           </div>
+          <div className="space-y-1 sm:col-span-2">
+            <Label>Técnico o zona de la antena</Label>
+            <Select value={f.tech_id || "none"} onValueChange={(v) => setF({ ...f, tech_id: v === "none" ? "" : v })}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Los datos generales de Ajustes</SelectItem>
+                {techs.map((t: any) => <SelectItem key={t.id} value={t.id}>{t.name}</SelectItem>)}
+              </SelectContent>
+            </Select>
+            <p className="text-xs text-muted-foreground">Con técnico, la app prueba primero los accesos de su ficha y solo ve sus sectores.</p>
+          </div>
           <div className="sm:col-span-2">
             <Button onClick={() => create.mutate()} disabled={create.isPending}><Crosshair className="mr-2 h-4 w-4" /> Generar código</Button>
           </div>
@@ -421,6 +454,7 @@ function AlignTab() {
                       <span className="font-mono font-bold">{a.code}</span>
                       <Badge className={st.cls}>{st.label}</Badge>
                       {a.client_name && <span>{a.client_name}</span>}
+                      {a.tech_name && <span className="text-muted-foreground">· {a.tech_name}</span>}
                       {(id?.pppoe_user || a.pppoe_user) && <span className="text-muted-foreground">({id?.pppoe_user || a.pppoe_user})</span>}
                       {r ? (
                         <span className="text-muted-foreground">· {r.sector || r.ssid || ""} {r.signal_before != null ? `${r.signal_before} → ` : ""}{r.signal ?? "—"} dBm · {fmt(a.used_at)}</span>
@@ -696,6 +730,18 @@ function SettingsTab() {
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1"><Label>WhatsApp de soporte (se muestra en la app)</Label><Input value={f.support_phone || ""} onChange={set("support_phone")} placeholder="573001234567" /></div>
         </div>
+        <div className="grid gap-3 sm:grid-cols-4">
+          <h4 className="font-semibold sm:col-span-4">Comisión por instalar</h4>
+          <div className="space-y-1"><Label>Valor instalación</Label><Input inputMode="numeric" value={f.fee_price ?? ""} onChange={set("fee_price")} placeholder="120000" /></div>
+          <div className="space-y-1"><Label>Comisión %</Label><Input inputMode="decimal" value={f.fee_pct ?? ""} onChange={set("fee_pct")} /></div>
+          <div className="space-y-1"><Label>Días funcionando</Label><Input inputMode="numeric" value={f.fee_days ?? ""} onChange={set("fee_days")} /></div>
+          <div className="space-y-1"><Label>Señal mínima (dBm)</Label><Input value={f.fee_min_signal ?? ""} onChange={set("fee_min_signal")} /></div>
+          <p className="text-xs text-muted-foreground sm:col-span-4">
+            Valen para los kits nuevos; los ya creados conservan su valor y porcentaje. En la ficha de un técnico puedes ponerle uno propio, o 0 si es contratado.
+            Los días y la señal solo avisan: tú apruebas cada comisión.
+          </p>
+        </div>
+        <AgreementSettings f={f} setF={setF} data={data} />
         <Button onClick={() => save.mutate()} disabled={save.isPending}><Save className="mr-2 h-4 w-4" /> Guardar</Button>
       </CardContent>
     </Card>
@@ -716,11 +762,12 @@ export default function InstallKits() {
           </p>
         </header>
         <Tabs defaultValue="kits">
-          <TabsList className="flex-wrap">
-            <TabsTrigger value="kits">Kits</TabsTrigger><TabsTrigger value="align">Alinear</TabsTrigger>
+          <TabsList className="h-auto flex-wrap">
+            <TabsTrigger value="kits">Kits</TabsTrigger><TabsTrigger value="fees">Comisiones</TabsTrigger><TabsTrigger value="align">Alinear</TabsTrigger>
             <TabsTrigger value="refs">Referencias</TabsTrigger><TabsTrigger value="sectors">Sectores</TabsTrigger><TabsTrigger value="settings">Ajustes</TabsTrigger>
           </TabsList>
           <TabsContent value="kits"><KitsTab ispName={tenant || "Tu proveedor de internet"} /></TabsContent>
+          <TabsContent value="fees"><FeesTab /></TabsContent>
           <TabsContent value="align"><AlignTab /></TabsContent>
           <TabsContent value="refs"><RefsTab /></TabsContent>
           <TabsContent value="sectors"><SectorsTab /></TabsContent>

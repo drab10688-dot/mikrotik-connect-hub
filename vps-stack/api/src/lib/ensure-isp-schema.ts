@@ -934,6 +934,60 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
     `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS require_gps BOOLEAN NOT NULL DEFAULT false`,
     // Un kit sin instalar vence a los 30 días: deja de entregar los datos de la antena y el PPPoE
     `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS expires_at TIMESTAMPTZ DEFAULT (now() + interval '30 days')`,
+    // Comisión por instalar (lib/kit-fee.ts): valores generales, propios del técnico y los que quedaron en cada kit
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS fee_price INTEGER`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS fee_pct NUMERIC(5,2) NOT NULL DEFAULT 25`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS fee_days INTEGER NOT NULL DEFAULT 8`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS fee_min_signal INTEGER NOT NULL DEFAULT -75`,
+    `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS fee_pct NUMERIC(5,2)`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS installer_kind TEXT NOT NULL DEFAULT 'client'`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS installer_tech_id UUID`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS installer_name TEXT`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS installer_phone TEXT`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS fee_price INTEGER`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS fee_pct NUMERIC(5,2)`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS fee_status TEXT NOT NULL DEFAULT 'auto'`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS fee_at TIMESTAMPTZ`,
+    // Antena en préstamo: estado, nota y dónde se devuelve (por técnico o zona)
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS loan_state TEXT NOT NULL DEFAULT 'loaned'`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS loan_note TEXT`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS loan_at TIMESTAMPTZ`,
+    `ALTER TABLE tech_installers ADD COLUMN IF NOT EXISTS return_point TEXT`,
+    // Pantallazo o foto con la MAC de la antena que se entregó
+    `CREATE TABLE IF NOT EXISTS install_kit_photos (
+       kit_id UUID PRIMARY KEY REFERENCES install_kits(id) ON DELETE CASCADE,
+       mime TEXT NOT NULL,
+       data BYTEA NOT NULL,
+       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+     )`,
+    // Acuerdo firmado por el cliente (lib/kit-sign.ts): datos del ISP, texto y si los kits nuevos lo piden
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS sign_required BOOLEAN NOT NULL DEFAULT false`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS agreement_text TEXT`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS legal_name TEXT`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS legal_id TEXT`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS legal_address TEXT`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS legal_phone TEXT`,
+    `ALTER TABLE install_settings ADD COLUMN IF NOT EXISTS legal_email TEXT`,
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS sign_required BOOLEAN NOT NULL DEFAULT false`,
+    // Cuándo bajó la app los datos del kit (ya puede instalar sin internet)
+    `ALTER TABLE install_kits ADD COLUMN IF NOT EXISTS downloaded_at TIMESTAMPTZ`,
+    `CREATE TABLE IF NOT EXISTS install_kit_signatures (
+       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+       kit_id UUID NOT NULL REFERENCES install_kits(id) ON DELETE CASCADE,
+       tenant_id UUID,
+       name TEXT NOT NULL,
+       cedula TEXT NOT NULL,
+       text TEXT NOT NULL,
+       mac TEXT,
+       signature BYTEA NOT NULL,
+       ip TEXT,
+       agent TEXT,
+       hash TEXT NOT NULL,
+       pdf BYTEA NOT NULL,
+       signed_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+       voided_at TIMESTAMPTZ
+     )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS install_kit_signatures_one ON install_kit_signatures (kit_id) WHERE voided_at IS NULL`,
     // Códigos de 6 números para que un cliente con servicio alinee su antena
     `CREATE TABLE IF NOT EXISTS install_align_codes (
        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -952,6 +1006,8 @@ export async function ensureIspSchema(pool: Pool): Promise<void> {
        progress JSONB,
        result JSONB
      )`,
+    // Técnico o zona cuya configuración tiene la antena (vacío = Ajustes generales)
+    `ALTER TABLE install_align_codes ADD COLUMN IF NOT EXISTS tech_id UUID`,
     `CREATE INDEX IF NOT EXISTS install_align_codes_t ON install_align_codes (tenant_id, created_at DESC)`,
     `CREATE INDEX IF NOT EXISTS install_align_codes_c ON install_align_codes (code) WHERE status = 'open'`,
     // Códigos de referencia (R-XXXX) de las fallas que ve el cliente; el detalle solo en el panel

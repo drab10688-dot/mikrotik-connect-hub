@@ -149,7 +149,7 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
       um_customer: tech?.um_customer || "", ip_ranges: tech?.ip_ranges || "",
       orgs: ((tech?.orgs && tech.orgs.length) ? tech.orgs
         : (tech?.crm_org_id || (tech?.plan_map || []).length) ? [{ org_id: tech?.crm_org_id ?? null, org_name: tech?.crm_org_name || "", plan_map: tech?.plan_map || [] }] : []) as OrgRow[],
-      can_kits: !!tech?.can_kits,
+      can_kits: !!tech?.can_kits, fee_pct: tech?.fee_pct == null ? "" : String(Number(tech.fee_pct)), return_point: tech?.return_point || "",
       antennas: (tech?.antennas || []).map((a: any) => ({ ...a, pass: "" })),
       can_payments: !!tech?.can_payments, payment_orgs: (tech?.payment_orgs || []) as number[],
     });
@@ -252,6 +252,16 @@ function TechDialog({ open, tech, onClose }: { open: boolean; tech: any | null; 
           <div className="space-y-1.5"><Label>{tech ? "Nueva contraseña (vacío = no cambiar)" : "Contraseña"}</Label>
             <Input type="password" autoComplete="new-password" value={f.password || ""} onChange={(e) => setF({ ...f, password: e.target.value })} /></div>
           <div className="flex items-end gap-2 pb-2"><Switch checked={!!f.active} onCheckedChange={(v) => setF({ ...f, active: v })} /> <span className="text-sm">Activo</span></div>
+        </div>
+
+        <div className="grid gap-4 rounded-md border p-3 md:grid-cols-[160px_1fr]">
+          <div className="space-y-1.5"><Label>Comisión por kit (%)</Label>
+            <Input inputMode="decimal" value={f.fee_pct ?? ""} onChange={(e) => setF({ ...f, fee_pct: e.target.value.replace(",", ".").replace(/[^0-9.]/g, "") })} placeholder="General" /></div>
+          <div className="space-y-1.5"><Label>Punto de entrega de antenas</Label>
+            <Input value={f.return_point || ""} onChange={(e) => setF({ ...f, return_point: e.target.value })} placeholder="la tienda de la plaza, Tambo" /></div>
+          <p className="text-xs text-muted-foreground md:col-span-2">
+            Comisión vacía = la general de Kits → Ajustes; 0 = contratado, sin comisión. El punto de entrega sale en el mensaje para pedir la antena prestada.
+          </p>
         </div>
 
         {tech?.id && <TechLogo tech={tech} />}

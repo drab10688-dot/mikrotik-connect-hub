@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { saveDefaultFee } from './kit-fee';
 import { pool } from './db';
 import { getUispConn, crm, nms, sealSecret, unsealSecret, UispConn } from './uisp';
 import { seal as sealKit } from './kit-seal';
@@ -372,6 +373,7 @@ export async function createClientKit(o: {
   }
   if (!kit) throw new Error('No se pudo generar el código del kit');
   await pool.query(`UPDATE tech_registrations SET kit_id = $2 WHERE id = $1`, [regId, kit.id]);
+  await saveDefaultFee(kit.id);
   const out = await runRegistration(regId);
   return { kit, ref: reg[0].ref, error: out.error, steps: out.steps };
 }
