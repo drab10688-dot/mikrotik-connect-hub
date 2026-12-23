@@ -11,6 +11,9 @@ namespace Omnisync
         public bool Locked;     // MikroTik que ya no tiene el usuario de fábrica
         public bool NotAntenna; // es otro equipo (un router, por ejemplo)
         public bool Wifi;       // Mac es la del WiFi (la que se ve en la torre); si no, la del cable
+        public bool Entered;    // se pudo entrar con la clave de fábrica o la de la etiqueta
+        public bool BadKey;     // la clave que escribió el técnico no sirvió
+        public Port Port;       // cable por el que se vio
         public bool Reading;    // todavía se está intentando entrar a leerla
     }
 
@@ -37,10 +40,13 @@ namespace Omnisync
                 if (fw != null && fw.Version != a.Version) return V(Level.Ok, "Esta antena sirve", "Se puede dejar en la versión aprobada, " + fw.Version + ".");
                 return V(Level.Ok, "Esta antena sirve", "Lista para la configuración estándar.");
             }
+            if (!a.Entered && a.Locked) return a.BadKey
+                ? V(Level.Warn, "Esa clave no es", "Revisa la etiqueta de la antena y escríbela igual, con mayúsculas y minúsculas. Si ya se la cambiaron, resetéala.")
+                : V(Level.Warn, "Esta antena pide clave", "Escribe la que trae en la etiqueta. Si no la tiene o ya se la cambiaron, resetéala.");
+            if (!a.Entered) return V(Level.Warn, "No pude entrar a la antena", "La veo, pero no me deja entrar por la MAC, por la API ni por SSH. Resetéala para dejarla como viene de fábrica.");
             int now = Major(a.Version), born = Major(a.Factory);
-            if (now == 6) return V(Level.Ok, "Esta antena sirve", a.Locked ? "Ya tiene clave: parece que alguien la configuró antes." : "Lista para la configuración estándar.");
+            if (now == 6) return V(Level.Ok, "Esta antena sirve", "Lista para la configuración estándar.");
             if (now < 7) return V(Level.Warn, "No pude leer la versión", "Desconecta y conecta la antena para revisarla otra vez.");
-            if (a.Locked) return V(Level.Warn, "Tiene la versión 7 y ya tiene clave", "Reiníciala de fábrica con el botón de reset para poder revisarla.");
             if (born >= 7) return V(Level.Bad, "Esta antena no es compatible con la red", "Salió de fábrica con la versión 7 y no se puede pasar a la 6. Comunícate con tu administrador o segundo nivel.");
             if (born == 6) return fw != null
                 ? V(Level.Ok, "Esta antena sirve", "Tiene la versión 7 y se puede pasar a la " + fw.Version + ".")

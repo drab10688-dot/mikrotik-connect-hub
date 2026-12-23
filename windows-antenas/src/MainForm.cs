@@ -22,6 +22,8 @@ namespace Omnisync
         readonly Button enter, syncBtn, exit;
         readonly Panel card = new Panel(), bar = new Panel(), head = new Panel();
         readonly RoundLogo big = new RoundLogo(), small = new RoundLogo(); readonly byte[] own;
+        readonly TextBox keyBox = new TextBox(); readonly Button keyBtn, resetBtn;
+        readonly CableView cables = new CableView();
         readonly Timer timer = new Timer { Interval = 2500 };
         bool looking, syncing; string lastMac = ""; DateTime lastSync = DateTime.MinValue;
 
@@ -61,6 +63,13 @@ namespace Omnisync
             Set(title, 32, 24, 515, 60, 16F, true, Ink); card.Controls.Add(title);
             Set(detail, 32, 88, 515, 72, 10.5F, false, Ink); card.Controls.Add(detail);
             Set(facts, 32, 166, 515, 116, 10F, false, Soft); card.Controls.Add(facts);
+            keyBox.SetBounds(34, 240, 190, 30); keyBox.Visible = false; card.Controls.Add(keyBox); keyBox.BringToFront();
+            keyBtn = B("Probar clave", 232, 236, 130, Teal, Color.White); keyBtn.Height = 36; keyBtn.Visible = false; card.Controls.Add(keyBtn); keyBtn.BringToFront();
+            resetBtn = B("¿Cómo la reseteo?", 370, 236, 178, Color.FromArgb(226, 232, 240), Ink); resetBtn.Height = 36; resetBtn.Visible = false; card.Controls.Add(resetBtn); resetBtn.BringToFront();
+            keyBtn.Click += async (o, e) => { if (keyBox.Text == "") { keyBox.Focus(); return; } finder.UseKey(keyBox.Text); Show(Teal, "Probando la clave…", "Espera un momento y no la desconectes.", ""); lastMac = ""; await Look(); };
+            keyBox.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; keyBtn.PerformClick(); } };
+            resetBtn.Click += (o, e) => MessageBox.Show(this, ResetHelp, "Resetear la antena MikroTik", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            cables.SetBounds(32, 146, 515, 136); cables.Visible = false; card.Controls.Add(cables); cables.BringToFront();
             main.Controls.Add(card);
             syncBtn = B("Sincronizar", 24, 374, 180, Teal, Color.White); main.Controls.Add(syncBtn);
             exit = B("Cerrar sesión", 416, 374, 180, Color.FromArgb(226, 232, 240), Ink); main.Controls.Add(exit);
@@ -84,6 +93,8 @@ namespace Omnisync
             EventHandler fit = (o, e) => box.Location = new Point(Math.Max(0, (p.ClientSize.Width - box.Width) / 2), Math.Max(0, (p.ClientSize.Height - box.Height) / 2));
             p.Resize += fit; box.SizeChanged += fit; fit(null, null);
         }
+
+        const string ResetHelp = "1. Desconecta la antena del inyector.\r\n\r\n2. Mantén hundido el botón de reset y vuelve a conectarla, sin soltarlo.\r\n\r\n3. Suéltalo apenas una luz empiece a titilar, más o menos a los 5 segundos. Si lo dejas más tiempo, entra en otro modo y hay que repetir.\r\n\r\n4. Espera uno o dos minutos. El programa la detecta solo.\r\n\r\nEl reset borra toda la configuración: hazlo solo si la antena no está en uso.";
 
         static byte[] ReadAll(System.IO.Stream s) { using (var m = new System.IO.MemoryStream()) { s.CopyTo(m); return m.ToArray(); } }
         static Label L(string t, int x, int y, int w, int h, float size, bool bold, Color c) { var l = new Label { Text = t }; Set(l, x, y, w, h, size, bold, c); return l; }
@@ -113,7 +124,7 @@ namespace Omnisync
         async Task Open()
         {
             login.Visible = false; main.Visible = head.Visible = true; AcceptButton = null; lastMac = "";
-            Greet(); Show(Teal, "Conecta la antena", "Une la antena, el inyector PoE y este computador con cables de red.", "");
+            Greet(); waiting = DateTime.MinValue; Wait_(false);
             await Sync();
             if (main.Visible) { timer.Start(); await Look(); }
         }
@@ -166,21 +177,40 @@ namespace Omnisync
                 if (!main.Visible || IsDisposed) return;
                 if (f.Antenna == null)
                 {
-                    lastMac = "";
+                    lastMac = ""; keyBox.Text = "";
                     if (f.Many) Show(Amber, "Hay más de una antena", "Deja conectada solo la que vas a revisar.", "");
-                    else if (!f.Plugged) Show(Teal, "Conecta la antena", "Une la antena, el inyector PoE y este computador con cables de red.", "• El cable de la antena va en el puerto PoE del inyector.\r\n• El del computador va en el puerto LAN.\r\n• El inyector debe tener la luz encendida.");
                     else if (f.InternetCable) Show(Amber, "Ese cable es el de tu internet", "Usa el WiFi para el internet y conecta la antena al puerto de red.", "");
-                    else Show(Teal, "Buscando la antena…", "Hay un cable conectado, pero la antena todavía no responde. Espera un minuto a que encienda.", "Si no aparece, revisa que el cable esté en el puerto PoE y que el inyector tenga luz.");
+                    else Wait_(f.Plugged);
                     return;
                 }
-                var a = f.Antenna; var v = Check.Run(a, store.Files);
+                waiting = DateTime.MinValue; var a = f.Antenna;
+                if (a.Reading) { Show(Teal, "Antena encontrada, leyendo sus datos…", "Espera un momento y no la desconectes.", ""); return; }
+                var v = Check.Run(a, store.Files);
                 string brand = a.Brand == "mikrotik" ? "MikroTik" : "Ubiquiti";
                 Show(v.Level == Level.Ok ? Green : v.Level == Level.Warn ? Amber : Red, (v.Level == Level.Ok ? "✔  " : v.Level == Level.Warn ? "!  " : "✖  ") + v.Title, v.Detail,
-                    "Equipo:  " + brand + " " + a.Model + "\r\n" + (a.Wifi ? "MAC del WiFi:  " : a.Reading ? "Leyendo la MAC del WiFi…  " : "MAC del cable:  ") + (a.Reading ? "" : a.Mac) + (!a.Wifi && !a.Reading ? "   (no pude leer la del WiFi)" : "") + (a.Version == "" ? "" : "\r\nVersión:  " + a.Version + (a.Factory == "" ? "" : "   (de fábrica " + a.Factory + ")")) + (a.Serial == "" ? "" : "\r\nSerie:  " + a.Serial));
-                if (!a.NotAntenna && !a.Reading && a.Mac + v.Status != lastMac) { lastMac = a.Mac + v.Status; await Report(a, v); }
+                    "Equipo:  " + brand + " " + a.Model + "\r\n" + (a.Wifi ? "MAC del WiFi:  " : "MAC del cable:  ") + a.Mac + (a.Wifi ? "" : "   (no pude leer la del WiFi)") + (a.Version == "" ? "" : "\r\nVersión:  " + a.Version + (a.Factory == "" ? "" : "   (de fábrica " + a.Factory + ")")) + (a.Serial == "" ? "" : "\r\nSerie:  " + a.Serial));
+                bool help = a.Brand == "mikrotik" && !a.NotAntenna && !a.Entered;
+                keyBox.Visible = keyBtn.Visible = help && a.Locked; resetBtn.Visible = help; if (help) facts.Height = resetBtn.Top - facts.Top - 4;
+                if (help && a.Locked && a.BadKey) keyBox.SelectAll();
+                if (!a.NotAntenna && a.Mac + v.Status != lastMac) { lastMac = a.Mac + v.Status; await Report(a, v); }
             }
             catch (System.Net.NetworkInformation.NetworkInformationException) { }
             finally { looking = false; }
+        }
+
+        // Segundos antes de avisar: sin cable, y con cable pero sin respuesta (una antena tarda cerca de un minuto en encender)
+        internal int PlugWait = 30, AntennaWait = 75;
+        DateTime waiting = DateTime.MinValue; bool hadCable;
+
+        void Wait_(bool plugged)
+        {
+            if (waiting == DateTime.MinValue || plugged != hadCable) { waiting = DateTime.Now; hadCable = plugged; }
+            bool late = (DateTime.Now - waiting).TotalSeconds > (plugged ? AntennaWait : PlugWait);
+            if (!plugged && !late) Show(Teal, "Esperando que conectes la antena…", "Conecta los cables como en el dibujo.", "", true);
+            else if (!plugged) Show(Amber, "Antena no detectada", "Por favor, conéctala. Este computador no tiene ningún cable de red conectado.", "", true);
+            else if (!late) Show(Teal, "Buscando la antena…", "El cable ya está conectado. La antena tarda cerca de un minuto en encender.", "", true);
+            else Show(Amber, "Antena no detectada", "El cable está conectado, pero la antena no responde. Revisa que el inyector tenga luz y que la antena esté en el puerto PoE, no en el LAN.", "", true);
+            cables.Plugged = plugged;
         }
 
         async Task Report(Antenna a, Verdict v)
@@ -192,7 +222,8 @@ namespace Omnisync
             });
         }
 
-        void Show(Color c, string t, string d, string f) { bar.BackColor = c; title.ForeColor = c == Teal ? Ink : c; title.Text = t; detail.Text = d; facts.Text = f; }
+        void Show(Color c, string t, string d, string f) { Show(c, t, d, f, false); }
+        void Show(Color c, string t, string d, string f, bool drawing) { facts.Visible = !drawing; facts.Height = card.Height - facts.Top - 6; keyBox.Visible = keyBtn.Visible = resetBtn.Visible = false; cables.Visible = drawing; bar.BackColor = c; title.ForeColor = c == Teal ? Ink : c; title.Text = t; detail.Text = d; facts.Text = f; }
     }
 
     /// <summary>Logo dentro de un círculo blanco.</summary>

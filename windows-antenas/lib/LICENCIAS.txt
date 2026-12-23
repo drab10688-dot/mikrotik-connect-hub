@@ -1,0 +1,2 @@
+Renci.SshNet.dll — SSH.NET 2020.0.2, licencia MIT, https://github.com/sshnet/SSH.NET (paquete de nuget.org)
+src/MacTelnet.cs — sigue el protocolo descrito en https://github.com/MarginResearch/mikrotik_authentication (Apache 2.0)

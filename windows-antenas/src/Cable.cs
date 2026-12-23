@@ -8,7 +8,13 @@ using System.Runtime.InteropServices;
 
 namespace Omnisync
 {
-    public class Port { public int Index; public string Name; public List<IPAddress> Ips = new List<IPAddress>(); public bool HasGateway; }
+    public class Port
+    {
+        public byte[] Mac = new byte[6];
+        /// <summary>IP desde las que se puede hablar por este cable: las suyas y las temporales.</summary>
+        public IEnumerable<IPAddress> Usable() { return HasGateway ? Ips : Ips.Concat(new[] { IPAddress.Parse("192.168.88.5"), IPAddress.Parse("192.168.1.22") }).Distinct(); }
+        public int Index; public string Name; public List<IPAddress> Ips = new List<IPAddress>(); public bool HasGateway;
+    }
 
     /// <summary>
     /// Puerto de red del computador. Le agrega IP temporales para alcanzar una antena
@@ -35,7 +41,7 @@ namespace Omnisync
                 try
                 {
                     var p = n.GetIPProperties(); var v4 = p.GetIPv4Properties(); if (v4 == null) continue;
-                    var port = new Port { Index = v4.Index, Name = n.Name };
+                    var port = new Port { Index = v4.Index, Name = n.Name, Mac = n.GetPhysicalAddress().GetAddressBytes() };
                     foreach (var u in p.UnicastAddresses) if (u.Address.AddressFamily == AddressFamily.InterNetwork) port.Ips.Add(u.Address);
                     port.HasGateway = p.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork && !g.Address.Equals(IPAddress.Any));
                     l.Add(port);

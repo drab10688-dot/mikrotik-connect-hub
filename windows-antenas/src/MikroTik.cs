@@ -7,6 +7,8 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Renci.SshNet;
+using Renci.SshNet.Common;
 
 namespace Omnisync
 {
@@ -38,8 +40,73 @@ namespace Omnisync
             return a;
         }
 
-        /// <summary>Entra con el usuario de fábrica y lee modelo, serie y versión de fábrica.</summary>
-        public static bool Read(Antenna a, string ip, int port, int timeout)
+        // Con :parse, un menú que no existe en esa versión da error y ya: escrito directo, la versión 7 se queda esperando
+        static string Q(string key, string what) { return ":do {:put (\"@@\".\"" + key + "=\".[[:parse \":return [" + what + "]\"]].\"@@\")} on-error={}"; }
+
+        // Solo preguntas: ninguna cambia algo en la antena. Las que no apliquen a esa versión dan error y se ignoran.
+        static readonly string[] Lines =
+        {
+            Q("V", "/system resource get version"), Q("F", "/system resource get factory-software"), Q("A", "/system resource get architecture-name"), Q("B", "/system resource get board-name"),
+            Q("M", "/system routerboard get model"), Q("S", "/system routerboard get serial-number"),
+            Q("WA", "/interface wireless get ([find]->0) mac-address"), Q("WB", "/interface wifi get ([find]->0) mac-address"), Q("WC", "/interface wifiwave2 get ([find]->0) mac-address"),
+        };
+
+        static bool Fill(Antenna a, Dictionary<string, string> r)
+        {
+            Func<string, string> g = k => { string v; return r.TryGetValue(k, out v) ? v : ""; };
+            if (g("V") == "") return false;
+            a.Version = g("V").Split(' ')[0]; a.Factory = g("F").Split(' ')[0]; a.Arch = g("A"); a.Serial = g("S");
+            string model = g("M") != "" ? g("M") : g("B"); if (model != "") a.Model = model;
+            a.NotAntenna = a.Model != "" && !Radio.IsMatch(a.Model) && !Radio.IsMatch(g("B"));
+            string mac = new[] { g("WA"), g("WB"), g("WC") }.FirstOrDefault(x => Regex.IsMatch(x, "^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$") && !x.StartsWith("00:00:00"));
+            if (mac != null) { a.Mac = mac.ToUpperInvariant(); a.Wifi = true; }
+            a.Entered = true; a.Locked = false;
+            return true;
+        }
+
+        /// <summary>Entra por la MAC: no necesita que la antena tenga IP ni la API encendida.</summary>
+        public static Login ReadMac(Antenna a, Port p, string pass)
+        {
+            var it = Bytes(a.Mac);
+            foreach (var ip in p.Usable())
+            {
+                try
+                {
+                    using (var t = new MacTelnet(ip, p.Mac, it))
+                    {
+                        var l = t.Open("admin", pass);
+                        if (l == Login.Ok) return Fill(a, t.Ask(Lines, 5000)) ? Login.Ok : Login.NoAnswer;
+                        if (l == Login.Rejected) { a.Locked = true; return l; }
+                    }
+                }
+                catch (SocketException) { } // esa IP todavía no está lista
+                catch (IOException) { }
+            }
+            return Login.NoAnswer;
+        }
+        static byte[] Bytes(string mac) { return mac.Split(':').Select(x => Convert.ToByte(x, 16)).ToArray(); }
+
+        /// <summary>Último recurso, cuando no responde la MAC ni la API.</summary>
+        public static Login ReadSsh(Antenna a, string ip, int port, string pass)
+        {
+            var info = new ConnectionInfo(ip, port, "admin", new PasswordAuthenticationMethod("admin", pass)) { Timeout = TimeSpan.FromSeconds(4) };
+            try
+            {
+                using (var c = new SshClient(info))
+                {
+                    c.Connect(); var sb = new StringBuilder();
+                    foreach (string l in Lines) using (var k = c.CreateCommand(l)) { k.CommandTimeout = TimeSpan.FromSeconds(5); sb.Append(k.Execute()); }
+                    return Fill(a, MacTelnet.Marks(sb.ToString())) ? Login.Ok : Login.NoAnswer;
+                }
+            }
+            catch (SshAuthenticationException) { a.Locked = true; return Login.Rejected; }
+            catch (SshException) { return Login.NoAnswer; }
+            catch (SocketException) { return Login.NoAnswer; }
+        }
+
+        /// <summary>Entra por la API y lee modelo, serie y versión de fábrica.</summary>
+        public static bool Read(Antenna a, string ip, int port, int timeout) { return Read(a, ip, port, timeout, ""); }
+        public static bool Read(Antenna a, string ip, int port, int timeout, string pass)
         {
             using (var c = new TcpClient())
             {
@@ -50,11 +117,11 @@ namespace Omnisync
                 var s = c.GetStream();
                 try
                 {
-                    var r = Talk(s, "/login", "=name=admin", "=password=");
+                    var r = Talk(s, "/login", "=name=admin", "=password=" + pass);
                     string ch = r.Select(x => Val(x, "ret")).FirstOrDefault(x => x != "");
-                    if (!string.IsNullOrEmpty(ch)) r = Talk(s, "/login", "=name=admin", "=response=00" + Md5(ch)); // RouterOS anterior a 6.43
+                    if (!string.IsNullOrEmpty(ch)) r = Talk(s, "/login", "=name=admin", "=response=00" + Md5(pass, ch)); // RouterOS anterior a 6.43
                     if (r.Any(x => x[0] == "!trap" || x[0] == "!fatal")) { a.Locked = true; a.Ip = ip; return true; }
-                    a.Ip = ip; a.Locked = false;
+                    a.Ip = ip; a.Locked = false; a.Entered = true;
                     var res = Row(Talk(s, "/system/resource/print"));
                     a.Version = Val(res, "version").Split(' ')[0]; a.Arch = Val(res, "architecture-name"); a.Factory = Val(res, "factory-software").Split(' ')[0];
                     string board = Val(res, "board-name");
@@ -76,9 +143,9 @@ namespace Omnisync
             }
         }
 
-        static string Md5(string hex)
+        static string Md5(string pass, string hex)
         {
-            var b = new List<byte> { 0 };
+            var b = new List<byte> { 0 }; b.AddRange(Encoding.UTF8.GetBytes(pass));
             for (int i = 0; i + 1 < hex.Length; i += 2) b.Add(Convert.ToByte(hex.Substring(i, 2), 16));
             using (var m = MD5.Create()) return BitConverter.ToString(m.ComputeHash(b.ToArray())).Replace("-", "").ToLowerInvariant();
         }

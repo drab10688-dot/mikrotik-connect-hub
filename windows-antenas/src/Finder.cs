@@ -23,7 +23,7 @@ namespace Omnisync
             foreach (var p in ports)
             {
                 cable.Reach(p);
-                foreach (var a in Ask(p)) if (!all.Any(x => x.Mac == a.Mac)) all.Add(a);
+                foreach (var a in Ask(p)) if (!all.Any(x => x.Mac == a.Mac)) { a.Port = p; all.Add(a); }
                 if (!p.HasGateway && all.Count == 0)
                 {
                     // El firewall puede tapar el anuncio: se prueba directo en la IP de fábrica
@@ -36,7 +36,7 @@ namespace Omnisync
             if (radios.Count > 1) { r.Many = true; return r; }
             r.Antenna = radios.Count == 1 ? radios[0] : ports.Any(p => !p.HasGateway) ? all.FirstOrDefault() : null;
             if (r.Antenna == null) r.InternetCable = r.Plugged && ports.All(p => p.HasGateway);
-            else if (!r.Antenna.Wifi && !r.Antenna.NotAntenna) r.Antenna = Details(r.Antenna);
+            else if (!r.Antenna.Entered && !r.Antenna.NotAntenna) r.Antenna = Details(r.Antenna);
             if (r.Antenna == null) { seen = null; tries = 0; }
             return r;
         }
@@ -48,10 +48,10 @@ namespace Omnisync
         /// <summary>Completa lo que no viene en el anuncio, sobre todo la MAC del WiFi.</summary>
         protected Antenna Details(Antenna a)
         {
-            if (a.Mac != seenMac) { seenMac = a.Mac; seen = null; tries = 0; }
+            if (a.Mac != seenMac) { seenMac = a.Mac; seen = null; tries = 0; key = ""; }
             if (seen != null) return seen;
             tries++;
-            if (Enter(a) || tries >= Tries) { a.Reading = false; seen = a; } else a.Reading = true; // puede estar encendiendo
+            if (Enter(a) || a.Locked || tries >= Tries) { a.Reading = false; seen = a; } else a.Reading = true; // puede estar encendiendo
             return a;
         }
 
@@ -59,33 +59,48 @@ namespace Omnisync
         {
             string cable = a.Mac, ip = a.Ip != "" && a.Ip != "0.0.0.0" ? a.Ip : a.Brand == "mikrotik" ? "192.168.88.1" : "192.168.1.20";
             if (a.Brand == "ubiquiti") return Ubiquiti.ReadWifi(a, ip, 5000);
-            bool ok = MikroTik.Read(a, ip, 8728, 1500) || (ip != "192.168.88.1" && MikroTik.Read(a, "192.168.88.1", 8728, 1500));
+            // Por la MAC primero; la API y SSH quedan de respaldo. Sin clave, como viene de fábrica, o con la que escribió el técnico
+            bool ok = false; string typed = key;
+            Login l = a.Port == null ? Login.NoAnswer : MikroTik.ReadMac(a, a.Port, typed);
+            ok = l == Login.Ok;
+            if (l == Login.NoAnswer) foreach (string at in new[] { ip, "192.168.88.1" }.Distinct())
+            {
+                ok = MikroTik.Read(a, at, 8728, 1500, typed) && a.Entered;
+                if (!ok && !a.Locked && Opened(at, 22)) ok = MikroTik.ReadSsh(a, at, 22, typed) == Login.Ok;
+                if (ok || a.Locked) break; // si respondió, por otro camino la clave es la misma
+            }
+            a.BadKey = !ok && a.Locked && typed != "";
             if (a.Mac == "") a.Mac = cable;
             return ok;
         }
 
-        static List<Antenna> Ask(Port p)
+        string key = "";
+        /// <summary>Clave de la etiqueta que escribe el técnico. Solo vive mientras el programa está abierto.</summary>
+        public void UseKey(string k) { key = k; seen = null; tries = 0; }
+
+        static bool Opened(string ip, int port)
+        {
+            using (var c = new TcpClient())
+            {
+                try { var w = c.BeginConnect(ip, port, null, null); if (!w.AsyncWaitHandle.WaitOne(1200)) return false; c.EndConnect(w); return true; }
+                catch (SocketException) { return false; }
+            }
+        }
+
+        internal static List<Antenna> Ask(Port p)
         {
             var l = new List<Antenna>();
             var socks = new List<Socket>();
             try
             {
-                Socket mk = null;
-                try
+                // Se pregunta desde el mismo puerto en el que contesta la MikroTik: así el firewall de Windows deja pasar la respuesta
+                var mks = new List<Socket>();
+                foreach (var ip in p.Usable())
                 {
-                    mk = Udp(new IPEndPoint(IPAddress.Any, 5678)); socks.Add(mk);
-                    mk.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.PacketInformation, true);
-                }
-                catch (SocketException) { mk = null; } // otro programa (WinBox) tiene el puerto: queda la prueba directa
-                foreach (var ip in p.Ips.Concat(Extra(p)).Distinct())
-                {
-                    try
-                    {
-                        var u = Udp(new IPEndPoint(ip, 0)); socks.Add(u);
-                        u.SendTo(Ubiquiti.Ask, new IPEndPoint(IPAddress.Broadcast, 10001));
-                        u.SendTo(new byte[4], new IPEndPoint(IPAddress.Broadcast, 5678));
-                    }
-                    catch (SocketException) { } // la IP temporal tarda un momento en quedar lista
+                    try { var u = Udp(new IPEndPoint(ip, 0)); socks.Add(u); u.SendTo(Ubiquiti.Ask, new IPEndPoint(IPAddress.Broadcast, 10001)); }
+                    catch (SocketException) { continue; } // la IP temporal tarda un momento en quedar lista
+                    try { var m = Udp(new IPEndPoint(ip, 5678)); socks.Add(m); mks.Add(m); m.SendTo(new byte[4], new IPEndPoint(IPAddress.Broadcast, 5678)); }
+                    catch (SocketException) { } // otro programa (WinBox) tiene el puerto: queda la prueba directa
                 }
                 var sw = Stopwatch.StartNew(); var buf = new byte[2048];
                 while (sw.ElapsedMilliseconds < 1500 && socks.Count > 0)
@@ -96,15 +111,9 @@ namespace Omnisync
                     {
                         try
                         {
-                            EndPoint from = new IPEndPoint(IPAddress.Any, 0); Antenna a;
-                            if (s == mk)
-                            {
-                                var fl = SocketFlags.None; IPPacketInformation info;
-                                int n = s.ReceiveMessageFrom(buf, 0, buf.Length, ref fl, ref from, out info);
-                                if (info.Interface != p.Index) continue; // llegó por el WiFi u otro cable
-                                a = MikroTik.ParseMndp(buf, n);
-                            }
-                            else a = Ubiquiti.Parse(buf, s.ReceiveFrom(buf, ref from));
+                            EndPoint from = new IPEndPoint(IPAddress.Any, 0);
+                            int n = s.ReceiveFrom(buf, ref from);
+                            var a = mks.Contains(s) ? MikroTik.ParseMndp(buf, n) : Ubiquiti.Parse(buf, n);
                             if (a != null && !l.Any(x => x.Mac == a.Mac)) l.Add(a);
                         }
                         catch (SocketException) { }
@@ -115,11 +124,6 @@ namespace Omnisync
             return l;
         }
 
-        static IEnumerable<IPAddress> Extra(Port p)
-        {
-            if (p.HasGateway) return new IPAddress[0];
-            return new[] { IPAddress.Parse("192.168.1.22"), IPAddress.Parse("192.168.88.5") };
-        }
         static Socket Udp(IPEndPoint local)
         {
             var s = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
