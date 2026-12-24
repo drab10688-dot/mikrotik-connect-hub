@@ -227,6 +227,35 @@ techPublicRouter.post('/registrations/:id/retry', techAuth, async (req: TechReq,
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });
 
+/** Pasa el registro a conectado y avisa al administrador una sola vez, aunque la app y el servidor lo vean a la vez. */
+async function markOnline(reg: any, sig: number | null): Promise<boolean> {
+  const { rowCount } = await pool.query(`UPDATE tech_registrations SET status = 'online', online_at = now() WHERE id = $1 AND status <> 'online'`, [reg.id]);
+  if (!rowCount) return false;
+  const cl = reg.client || {};
+  const pend = Object.entries(reg.steps || {}).filter(([, v]: any) => !v?.ok).map(([k]) => k);
+  notifyIspPhoto(reg.tenant_id,
+    `✅ Cliente instalado por ${reg.tech_name}: ${cl.first_name} ${cl.last_name} · ${reg.plan_name} · ${reg.pppoe_user} (${reg.ip})` +
+    `${reg.sector ? ` · ${reg.sector}` : ''}${sig !== null ? ` ${sig} dBm` : ''}` +
+    (pend.length ? `\n⚠️ Falta: ${pend.join(', ')} (reintenta en Omnisync → Técnicos)` : ''), await macPhotoId(reg.id)).catch(() => undefined);
+  return true;
+}
+
+/**
+ * Registros que quedaron "Esperando conexión" cuando el técnico ya se fue. Solo cuenta el usuario
+ * del cliente, no la MAC: una antena que sigue con el usuario inicial todavía no está terminada.
+ */
+export async function sweepPending(): Promise<number> {
+  const { rows } = await pool.query(
+    `SELECT * FROM tech_registrations WHERE status = 'pending' AND source = 'tech' AND COALESCE(pppoe_user, '') <> ''
+        AND created_at > now() - interval '60 days' ORDER BY created_at DESC LIMIT 200`);
+  let n = 0;
+  for (const reg of rows) {
+    try { if (await pppoeOnline(reg.tenant_id, reg.pppoe_user) && await markOnline(reg, num(reg.signal))) n++; }
+    catch (e: any) { console.warn(`[TECNICOS] ${reg.ref}: ${e.message}`); }
+  }
+  return n;
+}
+
 /** ¿Ya conectó el PPPoE del cliente? */
 techPublicRouter.post('/registrations/:id/check', techAuth, async (req: TechReq, res: Response) => {
   try {
@@ -234,15 +263,7 @@ techPublicRouter.post('/registrations/:id/check', techAuth, async (req: TechReq,
     const sig = num(req.body?.signal);
     if (sig !== null) await pool.query(`UPDATE tech_registrations SET signal = $2 WHERE id = $1`, [reg.id, sig]);
     const online = reg.status === 'online' || await pppoeOnline(reg.tenant_id, reg.pppoe_user, reg.macs || []);
-    if (online && reg.status !== 'online') {
-      await pool.query(`UPDATE tech_registrations SET status = 'online', online_at = now() WHERE id = $1`, [reg.id]);
-      const cl = reg.client || {};
-      const pend = Object.entries(reg.steps || {}).filter(([, v]: any) => !v?.ok).map(([k]) => k);
-      notifyIspPhoto(reg.tenant_id,
-        `✅ Cliente instalado por ${reg.tech_name}: ${cl.first_name} ${cl.last_name} · ${reg.plan_name} · ${reg.pppoe_user} (${reg.ip})` +
-        `${reg.sector ? ` · ${reg.sector}` : ''}${sig !== null ? ` ${sig} dBm` : ''}` +
-        (pend.length ? `\n⚠️ Falta: ${pend.join(', ')} (reintenta en Omnisync → Técnicos)` : ''), await macPhotoId(reg.id)).catch(() => undefined);
-    }
+    if (online && reg.status !== 'online') await markOnline(reg, sig);
     res.json({ data: { online } });
   } catch (e: any) { res.status(500).json({ error: e.message }); }
 });

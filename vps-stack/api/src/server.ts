@@ -31,7 +31,7 @@ import { assistRouter, assistPublicRouter, assistGateway } from './routes/assist
 import { sweepAssist } from './lib/assist';
 import { installRouter, installPublicRouter } from './routes/install';
 import { techsRouter } from './routes/techs';
-import { techPublicRouter } from './routes/tech-public';
+import { techPublicRouter, sweepPending } from './routes/tech-public';
 import { antennaSetupRouter, pcPublicRouter } from './routes/antenna-setup';
 import { runRouterBackups, runChangeWatch } from './lib/router-config';
 import { runUmBackups } from './lib/um-backup';
@@ -209,6 +209,11 @@ cron.schedule('15 4 * * *', () => {
 // Cron: monitor de sesiones PPPoE (detecta desconexiones) cada minuto
 cron.schedule('* * * * *', () => {
   runPppoeMonitor(pool).catch(e => console.error('[CRON] PPPoE monitor error:', e.message));
+});
+
+// Registros de técnicos que quedaron esperando conexión: cada 2 minutos
+cron.schedule('*/2 * * * *', () => {
+  sweepPending().catch(e => console.error('[TECNICOS] pendientes:', e.message));
 });
 
 // Sincroniza la propiedad multi-ISP aunque ningún usuario tenga una sesión
